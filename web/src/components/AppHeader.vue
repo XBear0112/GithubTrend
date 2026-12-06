@@ -61,8 +61,9 @@ function toggleLocale(): void {
       </button>
       <a
         class="ghost"
-        href="#"
-        rel="noopener"
+        href="https://github.com/XBear0112/GithubTrend"
+        target="_blank"
+        rel="noopener noreferrer"
       >
         {{ t('source') }}
       </a>
