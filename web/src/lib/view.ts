@@ -1,0 +1,97 @@
+import type { RepoMeta, RepoRow, WindowKey } from '../../../shared/types.js';
+import { NONE_LANG, type ViewState } from './query.js';
+
+export interface SelectContext {
+  asOf: string;
+  repos: Record<string, RepoMeta> | null;
+  topN: number;
+}
+
+export interface LangCount {
+  lang: string | null;
+  count: number;
+}
+
+const DAY_MS = 86_400_000;
+
+/** UTC 日历日加减，输出 YYYY-MM-DD。 */
+export function shiftDate(date: string, deltaDays: number): string {
+  const y = Number(date.slice(0, 4));
+  const m = Number(date.slice(5, 7));
+  const d = Number(date.slice(8, 10));
+  return new Date(Date.UTC(y, m - 1, d) + deltaDays * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** 窗口首日 = asOf - w + 1（含 asOf 当天共 w 天）。 */
+export function windowStart(asOf: string, w: WindowKey): string {
+  return shiftDate(asOf, -(w - 1));
+}
+
+export function selectRows(
+  rows: readonly RepoRow[],
+  state: ViewState,
+  ctx: SelectContext,
+): RepoRow[] {
+  const start = windowStart(ctx.asOf, state.w);
+  const tokens = state.q
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((t) => t.length > 0);
+  const repos = ctx.repos;
+
+  const filtered = rows.filter((row) => {
+    if (state.onlyNew && row.createdAt < start) return false;
+
+    if (state.lang !== null) {
+      if (state.lang === NONE_LANG) {
+        if (row.lang !== null) return false;
+      } else if (row.lang !== state.lang) {
+        return false;
+      }
+    }
+
+    if (tokens.length > 0) {
+      const meta = repos?.[String(row.id)];
+      const haystack = [row.name, meta?.description ?? '', ...(meta?.topics ?? [])]
+        .join('\u0000')
+        .toLowerCase();
+      for (const token of tokens) {
+        if (!haystack.includes(token)) return false;
+      }
+    }
+
+    // 排序键缺失的行无法参与该排序，直接过滤掉。
+    if (state.sort === 'rel' && row.rel === null) return false;
+    if (state.sort === 'accel' && row.prevGain === null) return false;
+    return true;
+  });
+
+  const sorted = [...filtered].sort((a, b) => {
+    const diff =
+      state.sort === 'gain'
+        ? b.gain - a.gain
+        : state.sort === 'rel'
+          ? (b.rel ?? 0) - (a.rel ?? 0)
+          : b.gain - (b.prevGain ?? 0) - (a.gain - (a.prevGain ?? 0));
+    if (diff !== 0) return diff;
+    if (b.stars !== a.stars) return b.stars - a.stars;
+    return a.id - b.id;
+  });
+
+  return sorted.slice(0, Math.max(0, ctx.topN));
+}
+
+/** 语言计数：count 降序；count 相同时 lang 字母序，null（未标注）排在最后。 */
+export function languages(rows: readonly RepoRow[]): LangCount[] {
+  const counts = new Map<string | null, number>();
+  for (const row of rows) counts.set(row.lang, (counts.get(row.lang) ?? 0) + 1);
+  return [...counts.entries()]
+    .map(([lang, count]) => ({ lang, count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      if (a.lang === b.lang) return 0;
+      if (a.lang === null) return 1;
+      if (b.lang === null) return -1;
+      return a.lang < b.lang ? -1 : 1;
+    });
+}

@@ -1,0 +1,169 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import type { RepoMeta, RepoRow, SeriesFile, WindowKey } from '../../../shared/types.js';
+import type { ResolvedTheme } from '../composables/useTheme.js';
+import { compact } from '../lib/format.js';
+import { toChartData } from '../lib/series.js';
+import StarChart from './StarChart.vue';
+
+const props = defineProps<{
+  row: RepoRow | null;
+  meta: RepoMeta | null;
+  series: SeriesFile | null;
+  seriesLoading: boolean;
+  asOf: string;
+  w: WindowKey;
+  windows: { w: WindowKey; gain: number | null }[];
+  theme: ResolvedTheme;
+}>();
+
+const emit = defineEmits<{ (e: 'close'): void }>();
+
+const { t } = useI18n();
+
+const panel = ref<HTMLElement | null>(null);
+
+const chartData = computed(() => {
+  if (props.row === null || props.series === null || props.asOf === '') return null;
+  return toChartData(props.series, props.asOf, props.w);
+});
+
+function onKeydown(event: KeyboardEvent): void {
+  // 监听常驻全局，抽屉关闭（row === null）时不得再响应 Esc。
+  if (props.row !== null && event.key === 'Escape') emit('close');
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown);
+});
+
+// 组件常驻挂载、内容由 v-if 控制：必须在 row 变为非空且 DOM 更新后焦点才移入。
+watch(
+  () => props.row,
+  (row) => {
+    if (row === null) return;
+    void nextTick(() => {
+      panel.value?.focus();
+    });
+  },
+);
+</script>
+
+<template>
+  <div
+    v-if="row"
+    class="drawer-root"
+  >
+    <div
+      class="drawer-mask"
+      @click="emit('close')"
+    />
+    <aside
+      ref="panel"
+      class="drawer"
+      role="dialog"
+      aria-modal="true"
+      :aria-label="t('drawer.title')"
+      tabindex="-1"
+    >
+      <header class="drawer-head">
+        <h2 class="drawer-title">
+          <a
+            :href="'https://github.com/' + row.name"
+            target="_blank"
+            rel="noopener"
+          >{{ row.name }}</a>
+        </h2>
+        <button
+          type="button"
+          class="ghost"
+          @click="emit('close')"
+        >
+          {{ t('drawer.close') }}
+        </button>
+      </header>
+
+      <div class="drawer-body">
+        <p v-if="meta?.description">
+          {{ meta.description }}
+        </p>
+        <p
+          v-else-if="meta === null"
+          class="muted"
+        >
+          {{ t('drawer.noMeta') }}
+        </p>
+
+        <ul
+          v-if="meta && meta.topics.length > 0"
+          class="topics"
+        >
+          <li
+            v-for="topic in meta.topics"
+            :key="topic"
+            class="topic"
+          >
+            {{ topic }}
+          </li>
+        </ul>
+
+        <dl class="kv">
+          <dt>{{ t('table.lang') }}</dt>
+          <dd>{{ row.lang ?? '—' }}</dd>
+          <dt>{{ t('table.stars') }}</dt>
+          <dd class="num">
+            {{ compact(row.stars) }}
+          </dd>
+          <dt>{{ t('drawer.license') }}</dt>
+          <dd>{{ meta?.license ?? '—' }}</dd>
+          <dt>{{ t('drawer.created') }}</dt>
+          <dd>{{ meta?.createdAt ?? row.createdAt }}</dd>
+          <dt>{{ t('drawer.pushed') }}</dt>
+          <dd>{{ meta?.pushedAt ?? '—' }}</dd>
+        </dl>
+
+        <h3 class="drawer-sub">
+          {{ t('drawer.windows') }}
+        </h3>
+        <table class="mini-table">
+          <tbody>
+            <tr
+              v-for="item in windows"
+              :key="item.w"
+            >
+              <th scope="row">
+                {{ t('drawer.windowDays', { n: item.w }) }}
+              </th>
+              <td class="num">
+                {{ item.gain === null ? '—' : '+' + compact(item.gain) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+
+        <p
+          v-if="seriesLoading"
+          class="muted"
+        >
+          {{ t('state.loading') }}
+        </p>
+        <p
+          v-else-if="chartData === null || chartData.dates.length === 0"
+          class="muted"
+        >
+          {{ t('drawer.noSeries') }}
+        </p>
+        <StarChart
+          v-else
+          :data="chartData"
+          :theme="theme"
+        />
+      </div>
+    </aside>
+  </div>
+</template>

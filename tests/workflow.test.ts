@@ -1,0 +1,113 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+const workflowFile = path.resolve(process.cwd(), '.github', 'workflows', 'pipeline.yml');
+const yaml = readFileSync(workflowFile, 'utf8');
+
+/** YAML 块标量指示符：|、|-、|2、>、>- … 后面不带脚本内容。 */
+const BLOCK_SCALAR = /^[|>][+-]?\d*$/;
+
+/**
+ * 取出所有 run: 脚本块：单行写法与块标量（`run: |` / `|-` / `>` 等）都要覆盖。
+ * 块标量必须继续读取后续缩进行——否则多行脚本内部会完全逃过检查。
+ */
+function runBlocks(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const blocks: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    const m = /^(\s*)run:\s*(.*)$/.exec(line);
+    if (m === null) continue;
+    const indent = (m[1] ?? '').length;
+    const inline = (m[2] ?? '').trim();
+    if (inline !== '' && !BLOCK_SCALAR.test(inline)) {
+      blocks.push(inline);
+      continue;
+    }
+    const buf: string[] = [];
+    for (let j = i + 1; j < lines.length; j++) {
+      const next = lines[j] ?? '';
+      if (next.trim() === '') {
+        buf.push('');
+        continue;
+      }
+      const nextIndent = next.length - next.trimStart().length;
+      if (nextIndent <= indent) break;
+      buf.push(next);
+    }
+    blocks.push(buf.join('\n'));
+  }
+  return blocks;
+}
+
+describe('.github/workflows/pipeline.yml', () => {
+  it('declares the three triggers and the daily cron', () => {
+    expect(yaml).toMatch(/^\s*schedule:\s*$/m);
+    expect(yaml).toMatch(/cron:\s*'30 0 \* \* \*'/);
+    expect(yaml).toMatch(/^\s*workflow_dispatch:\s*$/m);
+    expect(yaml).toMatch(/^\s*push:\s*$/m);
+    expect(yaml).toMatch(/paths-ignore:/);
+    expect(yaml).toContain("'**.md'");
+  });
+
+  it('keeps the top-level guards', () => {
+    expect(yaml).toMatch(/^permissions:\s*\n\s*contents: read\s*$/m);
+    expect(yaml).toMatch(/group: pipeline/);
+    expect(yaml).toMatch(/cancel-in-progress: false/);
+  });
+
+  it('collect skips push events and is time-boxed', () => {
+    expect(yaml).toMatch(/^\s*collect:\s*$/m);
+    expect(yaml).toMatch(/if: github\.event_name != 'push'/);
+    expect(yaml).toMatch(/timeout-minutes: 180/);
+  });
+
+  it('uses the GH_PAT secret through env only', () => {
+    expect(yaml).toContain('secrets.GH_PAT');
+    expect(yaml).toMatch(/GH_PAT: \$\{\{ secrets\.GH_PAT \}\}/);
+  });
+
+  it('force-pushes a single orphan commit to the data branch', () => {
+    expect(yaml).toContain('git init -q -b data');
+    expect(yaml).toMatch(/git push -f [^\n]*\bdata\b/);
+  });
+
+  it('deploy never copies collector state', () => {
+    expect(yaml).toMatch(/^\s*deploy:\s*$/m);
+    expect(yaml).not.toMatch(/\.data\/state/);
+    const copyLines = yaml.split(/\r?\n/).filter((l) => l.includes('cp -r '));
+    expect(copyLines.length).toBeGreaterThan(0);
+    for (const line of copyLines) expect(line).not.toMatch(/state/);
+  });
+
+  it('deploys to GitHub Pages with a repository-scoped base', () => {
+    expect(yaml).toContain('actions/deploy-pages@v4');
+    expect(yaml).toContain('actions/upload-pages-artifact@v3');
+    expect(yaml).toContain('actions/configure-pages@v5');
+    expect(yaml).toMatch(/VITE_BASE: \/\$\{\{ github\.event\.repository\.name \}\}\//);
+    expect(yaml).toMatch(/needs\.collect\.result == 'skipped'/);
+  });
+
+  it('never echoes the token', () => {
+    expect(yaml).not.toContain('echo $GH_PAT');
+    expect(yaml).not.toContain('echo ${{ secrets');
+  });
+
+  it('extracts multi-line run blocks, not just their indicators', () => {
+    const blocks = runBlocks(yaml);
+    // 回归防线：曾经的实现把 `run: |` 的指示符当单行脚本推入后 continue，
+    // 导致多行块内部从未被检查。这里断言确实取到了多行内容。
+    expect(blocks.filter((b) => b.includes('\n')).length).toBeGreaterThan(0);
+    expect(blocks.some((b) => b.includes('git push -f'))).toBe(true);
+    expect(blocks.some((b) => b.includes('dist/data/'))).toBe(true);
+    for (const block of blocks) expect(block.trim()).not.toMatch(BLOCK_SCALAR);
+  });
+
+  it('keeps untrusted expressions out of shell scripts', () => {
+    const blocks = runBlocks(yaml);
+    expect(blocks.length).toBeGreaterThan(0);
+    expect(blocks.some((b) => b.includes('git push -f'))).toBe(true);
+    for (const block of blocks) expect(block).not.toContain('${{');
+  });
+});

@@ -1,0 +1,195 @@
+import { describe, expect, it } from 'vitest';
+import type { RepoMeta, RepoRow, WindowKey } from '../../shared/types.js';
+import { DEFAULT_STATE, NONE_LANG, type ViewState } from '../../web/src/lib/query.js';
+import { languages, selectRows, shiftDate, windowStart } from '../../web/src/lib/view.js';
+
+const AS_OF = '2026-12-04';
+
+function row(over: Partial<RepoRow>): RepoRow {
+  return {
+    id: 1,
+    name: 'owner/repo',
+    lang: 'Go',
+    stars: 1000,
+    gain: 10,
+    prevGain: 5,
+    rel: 0.1,
+    createdAt: '2020-01-01',
+    rankDelta: null,
+    ...over,
+  };
+}
+
+function state(over: Partial<ViewState> = {}): ViewState {
+  return { ...DEFAULT_STATE, ...over };
+}
+
+function ctx(over: Partial<{ asOf: string; repos: Record<string, RepoMeta> | null; topN: number }> = {}) {
+  return { asOf: AS_OF, repos: null, topN: 100, ...over };
+}
+
+describe('日期工具', () => {
+  it('shiftDate 跨月跨年正确', () => {
+    expect(shiftDate('2026-12-04', -1)).toBe('2026-12-03');
+    expect(shiftDate('2026-01-01', -1)).toBe('2025-12-31');
+    expect(shiftDate('2024-03-01', -1)).toBe('2024-02-29');
+  });
+
+  it('windowStart = asOf - w + 1', () => {
+    expect(windowStart(AS_OF, 7)).toBe('2026-11-28');
+    expect(windowStart(AS_OF, 14)).toBe('2026-11-21');
+    expect(windowStart(AS_OF, 180)).toBe('2026-06-08');
+  });
+});
+
+describe('selectRows 过滤', () => {
+  it('onlyNew 边界：createdAt >= asOf - w + 1 保留', () => {
+    const rows = [
+      row({ id: 1, createdAt: '2026-11-27' }),
+      row({ id: 2, createdAt: '2026-11-28' }),
+      row({ id: 3, createdAt: '2026-12-04' }),
+    ];
+    const got = selectRows(rows, state({ w: 7, onlyNew: true }), ctx());
+    expect(got.map((r) => r.id).sort()).toEqual([2, 3]);
+  });
+
+  it('onlyNew 随窗口变化', () => {
+    const rows = [row({ id: 1, createdAt: '2026-11-25' })];
+    expect(selectRows(rows, state({ w: 7, onlyNew: true }), ctx())).toHaveLength(0);
+    expect(selectRows(rows, state({ w: 14, onlyNew: true }), ctx())).toHaveLength(1);
+  });
+
+  it('语言精确匹配，__none__ 匹配 null', () => {
+    const rows = [row({ id: 1, lang: 'Go' }), row({ id: 2, lang: 'go' }), row({ id: 3, lang: null })];
+    expect(selectRows(rows, state({ lang: 'Go' }), ctx()).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ lang: NONE_LANG }), ctx()).map((r) => r.id)).toEqual([3]);
+    expect(selectRows(rows, state({ lang: null }), ctx())).toHaveLength(3);
+  });
+
+  it('关键词：大小写不敏感，多词全部命中才保留', () => {
+    const repos: Record<string, RepoMeta> = {
+      '1': {
+        id: 1,
+        name: 'a/one',
+        description: 'Fast CLI for Rust',
+        topics: ['cli', 'rust'],
+        license: null,
+        homepage: null,
+        createdAt: '2020-01-01',
+        pushedAt: '2026-12-01',
+        avatar: '',
+      },
+      '2': {
+        id: 2,
+        name: 'b/two',
+        description: 'Fast parser',
+        topics: ['parser'],
+        license: null,
+        homepage: null,
+        createdAt: '2020-01-01',
+        pushedAt: '2026-12-01',
+        avatar: '',
+      },
+    };
+    const rows = [row({ id: 1, name: 'a/one' }), row({ id: 2, name: 'b/two' })];
+    const c = ctx({ repos });
+    expect(selectRows(rows, state({ q: 'RUST' }), c).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ q: 'fast cli' }), c).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ q: 'fast parser' }), c).map((r) => r.id)).toEqual([2]);
+    expect(selectRows(rows, state({ q: 'fast' }), c)).toHaveLength(2);
+    expect(selectRows(rows, state({ q: 'cli rust' }), c).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ q: 'rust parser' }), c)).toHaveLength(0);
+    // 名称同样可匹配，repos 缺失时只匹配名称
+    expect(selectRows(rows, state({ q: 'b/two' }), ctx()).map((r) => r.id)).toEqual([2]);
+  });
+
+  it('关键词中的空白被忽略', () => {
+    const rows = [row({ id: 1, name: 'a/one' })];
+    expect(selectRows(rows, state({ q: '   ' }), ctx())).toHaveLength(1);
+    expect(selectRows(rows, state({ q: 'a   one' }), ctx())).toHaveLength(1);
+  });
+});
+
+describe('selectRows 排序与截断', () => {
+  it('gain 降序', () => {
+    const rows = [row({ id: 1, gain: 5 }), row({ id: 2, gain: 50 }), row({ id: 3, gain: 20 })];
+    expect(selectRows(rows, state(), ctx()).map((r) => r.id)).toEqual([2, 3, 1]);
+  });
+
+  it('rel 降序且丢弃 rel 为 null 的行', () => {
+    const rows = [
+      row({ id: 1, rel: null }),
+      row({ id: 2, rel: 0.5 }),
+      row({ id: 3, rel: 0.9 }),
+      row({ id: 4, rel: 0.1 }),
+    ];
+    expect(selectRows(rows, state({ sort: 'rel' }), ctx()).map((r) => r.id)).toEqual([3, 2, 4]);
+  });
+
+  it('accel 按 gain - prevGain 降序且丢弃 prevGain 为 null 的行', () => {
+    const rows = [
+      row({ id: 1, gain: 10, prevGain: null }),
+      row({ id: 2, gain: 10, prevGain: 10 }),
+      row({ id: 3, gain: 10, prevGain: 2 }),
+      row({ id: 4, gain: 5, prevGain: 1 }),
+    ];
+    expect(selectRows(rows, state({ sort: 'accel' }), ctx()).map((r) => r.id)).toEqual([3, 4, 2]);
+  });
+
+  it('平局：stars 降序，再 id 升序', () => {
+    const rows = [
+      row({ id: 3, gain: 10, stars: 100 }),
+      row({ id: 1, gain: 10, stars: 300 }),
+      row({ id: 2, gain: 10, stars: 300 }),
+      row({ id: 4, gain: 10, stars: 50 }),
+    ];
+    expect(selectRows(rows, state(), ctx()).map((r) => r.id)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('先过滤后排序再截断 topN', () => {
+    const rows = [
+      row({ id: 1, gain: 100, lang: 'Go' }),
+      row({ id: 2, gain: 90, lang: 'Rust' }),
+      row({ id: 3, gain: 80, lang: 'Go' }),
+      row({ id: 4, gain: 70, lang: 'Go' }),
+    ];
+    const got = selectRows(rows, state({ lang: 'Go' }), ctx({ topN: 2 }));
+    expect(got.map((r) => r.id)).toEqual([1, 3]);
+    expect(selectRows(rows, state(), ctx({ topN: 0 }))).toHaveLength(0);
+  });
+
+  it('不修改入参数组', () => {
+    const rows = [row({ id: 1, gain: 1 }), row({ id: 2, gain: 9 })];
+    const copy = [...rows];
+    selectRows(rows, state(), ctx());
+    expect(rows).toEqual(copy);
+  });
+});
+
+describe('languages', () => {
+  it('count 降序、lang 字母序、null 最后', () => {
+    const rows = [
+      row({ id: 1, lang: 'Rust' }),
+      row({ id: 2, lang: 'Go' }),
+      row({ id: 3, lang: 'Go' }),
+      row({ id: 4, lang: null }),
+      row({ id: 5, lang: 'C' }),
+      row({ id: 6, lang: 'C' }),
+    ];
+    expect(languages(rows)).toEqual([
+      { lang: 'C', count: 2 },
+      { lang: 'Go', count: 2 },
+      { lang: 'Rust', count: 1 },
+      { lang: null, count: 1 },
+    ]);
+  });
+
+  it('空输入返回空数组', () => {
+    expect(languages([])).toEqual([]);
+  });
+
+  it('窗口键类型不参与运行时行为（仅编译期）', () => {
+    const w: WindowKey = 7;
+    expect(windowStart(AS_OF, w)).toBe('2026-11-28');
+  });
+});

@@ -1,0 +1,161 @@
+name: pipeline
+
+on:
+  schedule:
+    - cron: '30 0 * * *'
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LESSONS.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pipeline
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  collect:
+    # push 只用于触发页面部署，不跑采集（避免每次改代码都消耗 API 配额）
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Checkout data branch
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: .data
+        # 首次运行时 data 分支尚不存在
+        continue-on-error: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify GH_PAT secret
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: |
+          if [ -z "${GH_PAT}" ]; then
+            echo "::error::repository secret GH_PAT is missing. Create a fine-grained PAT (Repository access: Public repositories, read-only) and add it under Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Collect
+        env:
+          GH_PAT: ${{ secrets.GH_PAT }}
+        run: npm run collect -- --out .data
+
+      - name: Publish data branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd .data
+          rm -rf .git
+          git init -q -b data
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "data: $(date -u +%F)"
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
+
+      - name: Keepalive - re-enable scheduled workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+        continue-on-error: true
+        run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/pipeline.yml/enable"
+
+      - name: Keepalive - empty commit when main is stale
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git log -1 --format=%ct)
+          now=$(date -u +%s)
+          age_days=$(( (now - last) / 86400 ))
+          echo "main HEAD age: ${age_days} days"
+          if [ "${age_days}" -gt 50 ]; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q --allow-empty -m "chore: keepalive [skip ci]"
+            git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/main
+          else
+            echo "main is fresh; no keepalive commit needed"
+          fi
+
+  deploy:
+    needs: collect
+    # push 事件时 collect 被跳过，但仍需部署页面
+    if: ${{ always() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Checkout data branch
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: .data
+        continue-on-error: true
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
+        run: npm run build
+
+      - name: Copy collected data into dist
+        run: |
+          if [ -f .data/latest.json ]; then
+            mkdir -p dist/data
+            cp -r .data/meta.json .data/latest.json .data/repos.json .data/snapshots .data/series dist/data/
+          else
+            echo "::warning::no collected data yet (.data/latest.json missing); the site will show a load error until the first collection succeeds"
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

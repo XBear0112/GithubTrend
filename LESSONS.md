@@ -1,0 +1,116 @@
+# LESSONS.md — 项目教训库
+
+> 由 Agent 维护。每次踩坑都要留下「现象 → 根因 → 修复 → 预防」四要素，
+> 让同一个坑不再被踩第二次。格式不确定时照抄下面的模板。
+
+## 检索约定
+
+- 每个新任务**开始前**先读本文件，按模块名 / 关键字检索，命中项的「预防」直接进入本次检查清单
+- 「影响范围」字段用于按模块定位，是检索的主要维度
+- 条目只增不删；问题被真正解决后，在该条「状态」标注 `已闭环`
+
+## 条目模板
+
+每条独立成节，按下列格式填写：
+
+```markdown
+### [YYYY-MM-DD] 简短标题
+
+- **状态**：待闭环 | 已闭环
+- **现象**：客观描述观察到的错误、触发方式与影响范围
+- **根因**：第一性原理层面的因果链——为什么必然错（不是「忘了」「手滑」）
+- **修复**：本次采取的具体动作，标注 `文件:行`
+- **预防**：可复用的规则或检查项，能被下次自动应用
+- **影响范围**：涉及的模块、命令、场景关键字
+```
+
+## 填写要求
+
+- **根因**必须写出因果链。写不出「为什么必然错」，说明还没定位到根因，回到排查步骤继续。
+- **预防**必须可执行到「下次自动应用」的程度。写不成可执行动作的条目，等于没写。
+- **影响范围**用模块名 / 命令 / 场景关键词，便于下次按关键字检索命中。
+- 本文件属于当前项目，随项目提交；教训是项目特有的，不要把别项目的教训抄进来。
+
+---
+
+### [2026-12-04] 基于事件流（GH Archive / OSS Insight / ClickHouse github_events）的 Star 统计已失真
+
+- **状态**：已闭环（方案设计阶段规避）
+- **现象**：调研数据源时实测：`api.ossinsight.io/v1/trends/repos` 返回空，`data_quality.status=unavailable`，自述 2026-03-01 起事件捕获降至基线约 0.3%；`play.clickhouse.com` 的 `github_events` 中 WatchEvent 月量由 2025-09 的约 363 万跌至 2026-11 的约 20 万；GH Archive 单小时文件仅约 3.9MB。
+- **根因**：上述三者都依赖 GitHub 公共事件流（public events firehose），而上游公共事件流供给大幅缩减 → 下游任何「数 WatchEvent」的统计必然严重低估且排序变成噪声。另：GitHub 2026 年中把 `/repos/{o}/{r}/stargazers`（含 `starred_at`）限制为仅仓库管理员/协作者可用，未授权请求实测返回 401，逐个 stargazer 回溯的老方法同样失效。
+- **修复**：改用 GitHub 隐私安全的聚合接口 `GET /repos/{owner}/{repo}/stargazers/history`（实测 2026-12-04：无需鉴权返回 200，每页 30 周、含每日 `days[7]` 明细，第一页即覆盖约 210 天 ≥ 180 天窗口）。
+- **预防**：任何 Star 增长统计方案，选型前必须先实测数据源近 3 个月的数据量趋势与可访问性，不得凭「业内常用 GH Archive / OSS Insight」的印象选型；实现中对数据源做健康检查（例如单仓库 history 接口状态码与周数断言）。
+- **影响范围**：数据源选型、采集器（collector）、stargazers、GH Archive、OSS Insight、ClickHouse、star history
+
+### [2026-12-04] GitHub API 未鉴权限额仅 60 次/小时，调研时极易耗尽
+
+- **状态**：待闭环（实现阶段需使用 Token）
+- **现象**：调研时几次探测后 `X-RateLimit-Remaining` 已从 60 降至 12。
+- **根因**：未带 Token 的 REST 请求按 IP 计限额，核心限额 60/h；批量采集候选仓库（成百上千个）必然在数分钟内触顶。
+- **修复**：实现阶段采集器必须读取 `GITHUB_TOKEN`（认证后 5000/h，Search API 30/min），并按 `X-RateLimit-Remaining/Reset` 自适应退避。
+- **预防**：采集器启动时先调用 `/rate_limit` 估算本轮配额是否足够，不足则降级（缩小候选池）而非半途失败；测试中 mock GitHub API，不打真实接口。
+- **影响范围**：采集器、GitHub REST API、Search API、rate limit、GITHUB_TOKEN
+- **复发记录**：2026-12-04 16:04 准备测试 fixture 时再次触发 403 `API rate limit exceeded`（同一根因第 2 次）。按 §2.4 升级为自动化防线：① 采集器启动时必须调用 `/rate_limit` 预检并据此缩池（`collector/github/client.ts`）；② 所有单测通过注入 `fetch` 使用 fixture，测试中出现真实网络请求即失败（vitest setup 中把全局 `fetch` 替换为抛错的桩）。
+
+### [2026-12-04] Windows PowerShell 下 `npm` 被执行策略拦截
+
+- **状态**：已闭环
+- **现象**：在 Agent 的 PowerShell 会话中执行 `npm test` 报 `npm.ps1 cannot be loaded because running scripts is disabled on this system`，命令未执行。
+- **根因**：PowerShell 解析 `npm` 时优先命中 `C:\Program Files\nodejs\npm.ps1`；本机执行策略为 Restricted/AllSigned，禁止运行 `.ps1` → 必然失败。`npm.cmd` 是批处理文件，不受执行策略约束。
+- **修复**：所有命令改用 `npm.cmd`（如 `npm.cmd test`、`npm.cmd run lint`），不修改系统执行策略（属于环境边界，不擅自变更）。
+- **预防**：在 Windows PowerShell 中一律写 `npm.cmd` / `npx.cmd`；AGENTS.md §5「项目事实」中注明。
+- **影响范围**：npm、npx、PowerShell、Windows、本地验证命令
+
+### [2026-12-04] 断言抛错必须包裹为函数（MiniMax R1 自查发现）
+
+- **状态**：已闭环
+- **现象**：`expect(detectAsOf(...)).toThrow()` 测试失败——异常在求值实参时就抛出，未被 `toThrow` 捕获。
+- **根因**：`expect(x)` 先求值 `x`；`toThrow` 只能捕获它自己调用的函数内部抛出的异常，因此必须传入函数。
+- **修复**：改为 `expect(() => detectAsOf(...)).toThrow(...)`（`tests/windows.test.ts`）。
+- **预防**：所有抛错断言统一写 `expect(() => fn()).toThrow(ErrorType)`；涉及「分组顺序 + 截断」的期望值必须按规则逐项重新推导，不凭直觉写。
+- **影响范围**：vitest、测试编写、toThrow
+
+### [2026-12-04] 注入型配置参数不要用 `Pick<typeof config>`（MiniMax R2 自查发现）
+
+- **状态**：已闭环
+- **现象**：R2 首轮 `npm test`/typecheck 出现 5 个失败：测试无法向 `sweep`/`fetchTrending` 注入小配置；假 fetch 形参使用不存在的 `RequestInfo` 类型；目录树字节比对时直接 `JSON.parse` base64 文本。
+- **根因**：`shared/config.ts` 以 `as const` 导出，`Pick<typeof config, ...>` 把每个键锁成字面量类型（如 `poolCap: 4000`），任何其他值都无法赋值；`@types/node` 只暴露 `RequestInit/Response/Headers`，没有 DOM 的 `RequestInfo`。
+- **修复**：`collector/github/search.ts` 的 `SearchConfig`、`collector/trending.ts` 的 `TrendingConfig` 改为显式结构化 interface；假 fetch 形参用 `unknown` 再 `as typeof fetch`；`tests/store.test.ts` 增加显式解码。
+- **预防**：接受配置注入的函数一律声明结构化 interface（`number`/`readonly string[]`），不要 `Pick` 一个 `as const` 对象；Node 侧测试不要引用 DOM-only 类型。
+- **影响范围**：shared/config.ts、collector 配置注入、vitest 假 fetch、TypeScript as const
+
+### [2026-12-04] 选池配额按预检快照计算会高估剩余量（R2 独立审查发现）
+
+- **状态**：已闭环（R2 Round 2 返工）
+- **现象**：`collector/run.ts` 用 `/rate_limit` 预检时的 `core.remaining` 计算池上限，但之后的健康检查与 trending 补抓已消耗最多 ~403 次；同时 `--limit` 小规模运行时仍预留固定 600+200 次，未鉴权（60 次/h）冒烟必然抛 `RateLimitError`。
+- **根因**：配额是随时间单调消耗的资源，「预检值」只在预检时刻成立；任何在预检之后、使用之前发生的请求都必须扣除。固定常量预留与运行规模无关，规模缩小时预留反而大于总配额。
+- **修复**：剩余量 = `quota.core.remaining - client.calls.core`；预留与第 2 页预算按 `min(常量, limit)` 缩放（`collector/run.ts` 第 8/10 步）。
+- **预防**：凡是「预检 → 后续消耗」的配额逻辑，计算时必须用「预检值 − 已用计数」；常量预留须随运行规模缩放，并为最小规模（未鉴权 + `--limit`）写回归测试。
+- **影响范围**：collector/run.ts、rate limit、选池 cap、--limit 冒烟
+
+### [2026-12-06] 前端抽屉焦点时机、异步竞态与 CSS 变量读取时序（R3 独立审查发现）
+
+- **状态**：已闭环（R3 Round 2 返工）
+- **现象**：R3 首轮审查发现 5 处运行时隐患：① `<RepoDrawer>` 常驻挂载但内部用 `v-if="row"`，打开抽屉时 `onMounted` 不会触发焦点移入且关闭时仍监听全局 Esc；② 快速切换仓库或历史日期时，旧异步响应晚到会覆盖新状态；③ `useTheme` 默认 `flush: 'pre'` 更新 `data-theme`，与 `StarChart` 同帧读取 `getComputedStyle` 存在竞争，且未监听 `locale`；④ `FilterBar` 卸载未清理防抖 `setTimeout`；⑤ `loadBase()` 失败后继续调 `loadSnapshot()` 会覆盖清空 `error`。
+- **根因**：Vue 生命周期与响应式调度边界未对齐——组件常驻时「显现」是 prop 变更而非 mount；多异步请求天然乱序返回；DOM 属性副作用在默认异步 flush 下晚于或无序于同帧子组件读取。
+- **修复**：`RepoDrawer.vue` 改用 `watch(() => props.row)` + `nextTick` 聚焦并判断 `props.row !== null`；`App.vue` / `useData.ts` 用单调递增序号 `seriesSeq`/`snapSeq` 丢弃过期响应；`useTheme.ts` 设 `flush: 'sync'`；`StarChart.vue` 监听 `locale` 并改用 `windowStartIndex`；`FilterBar.vue` 在 `onBeforeUnmount` 清理定时器；`loadBase()` 返回 `boolean` 阻断后续清空错误。
+- **预防**：凡是常驻挂载但内部条件渲染的弹层/抽屉，焦点与快捷键必须绑定可见状态而非 `onMounted`；凡是依赖切换的异步加载必须带单调序号或 `AbortController`；凡是依赖 `getComputedStyle` 读主题变量的组件，主题 DOM 写入须用 `flush: 'sync'`。
+- **影响范围**：web/src/App.vue、RepoDrawer.vue、StarChart.vue、FilterBar.vue、useData.ts、useTheme.ts
+
+### [2026-12-06] Windows 下 Vite 默认 `localhost` 绑定导致浏览器 `ERR_CONNECTION_REFUSED`
+
+- **状态**：已闭环
+- **现象**：运行 `npx.cmd vite --port 5173`（或 `vite preview`）打印 `Local: http://localhost:5173/`，但浏览器与本地探测访问 `http://localhost:5173/` 均报 `ERR_CONNECTION_REFUSED`。
+- **根因**：Windows 下 Node/Vite 未传 `--host` 时按系统 DNS 解析 `localhost`，可能仅监听 IPv6 `::1` 或仅监听 IPv4 `127.0.0.1`，而客户端解析到另一地址族 → 连接被拒。
+- **修复**：本地预览/验证显式指定 `--host 127.0.0.1` 并访问 `http://127.0.0.1:5173/`，验证立即通过。
+- **预防**：Windows 本地启动 Vite 供自动化测试或浏览器子代理访问时，统一加 `--host 127.0.0.1` 并使用 `http://127.0.0.1:<port>/`。
+- **影响范围**：vite、vite preview、Windows、localhost、浏览器验证
+
+### [2026-12-06] 负向断言必须配合抽取正向断言（R4 独立审查发现）
+
+- **状态**：已闭环（R4 Round 2 返工）
+- **现象**：`tests/workflow.test.ts` 的 `runBlocks()` 把 YAML 块标量 `run: |` 当作单行内容 `'|'` 收集，导致「脚本内不含 `${{`」的负向断言实际上从未检查多行脚本体，却始终通过。
+- **根因**：只做「不存在违规字符」的负向断言而未校验「目标文本确实被抽取出」，当解析器静默失效时断言退化为恒真（tautology）。
+- **修复**：`tests/workflow.test.ts` 识别 YAML 块标量指示符 `/^[|>][+-]?\d*$/`，并新增正向回归用例断言多行脚本体确实包含 `git push -f` 与 `dist/data/`。
+- **预防**：所有基于文本/正则抽取的负向安全断言，必须附带「抽取结果确实命中预期片段」的正向断言。
+- **影响范围**：tests/workflow.test.ts、YAML 静态检查、负向断言
