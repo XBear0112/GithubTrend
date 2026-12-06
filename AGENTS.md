@@ -104,5 +104,6 @@
   - `collector/`：每日采集器（`github/` REST/Search/History 客户端、`trending.ts` 抓取、`ledger.ts` 31 天账本、`pool.ts` 选池与淘汰、`windows.ts` 窗口计算、`rank.ts` 排名与指标、`store.ts` 原子落盘、`sample.ts` 确定性样例数据）
   - `web/`：Vite + Vue 3 + ECharts 纯静态前端（`src/lib/` 纯逻辑、`src/composables/` 数据与主题、`src/components/` 页面组件、`src/i18n/` 简中/英双语）
   - `config/blocklist.json`：手工黑名单（按仓库或 owner 排除）
+  - `config/descriptions.zh.json`：手工维护的中文描述映射（键为 `owner/repo`；前端中文界面优先显示，缺失回落 GitHub 英文原文）
   - `.github/workflows/pipeline.yml`：每日 UTC 00:30 采集并发布 `data` 孤儿分支与 GitHub Pages
   - `tests/`：采集器、前端纯逻辑与工作流单元测试及 `fixtures/`

@@ -13,6 +13,7 @@ import RepoTable from './components/RepoTable.vue';
 import WindowTabs from './components/WindowTabs.vue';
 import { useData } from './composables/useData.js';
 import { useTheme } from './composables/useTheme.js';
+import { DESC_ZH } from './lib/descMap.js';
 import { parseQuery, toQuery, type ViewState } from './lib/query.js';
 import { languages, selectRows } from './lib/view.js';
 
@@ -38,6 +39,7 @@ const rows = computed(() =>
     asOf: asOf.value,
     repos: repos.value,
     topN: config.topN,
+    descZh: DESC_ZH,
   }),
 );
 

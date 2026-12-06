@@ -24,7 +24,14 @@ function state(over: Partial<ViewState> = {}): ViewState {
   return { ...DEFAULT_STATE, ...over };
 }
 
-function ctx(over: Partial<{ asOf: string; repos: Record<string, RepoMeta> | null; topN: number }> = {}) {
+function ctx(
+  over: Partial<{
+    asOf: string;
+    repos: Record<string, RepoMeta> | null;
+    topN: number;
+    descZh: Readonly<Record<string, string>>;
+  }> = {},
+) {
   return { asOf: AS_OF, repos: null, topN: 100, ...over };
 }
 
@@ -101,6 +108,28 @@ describe('selectRows 过滤', () => {
     expect(selectRows(rows, state({ q: 'rust parser' }), c)).toHaveLength(0);
     // 名称同样可匹配，repos 缺失时只匹配名称
     expect(selectRows(rows, state({ q: 'b/two' }), ctx()).map((r) => r.id)).toEqual([2]);
+  });
+
+  it('关键词同时匹配中文描述映射，原文仍可匹配', () => {
+    const repos: Record<string, RepoMeta> = {
+      '1': {
+        id: 1,
+        name: 'a/one',
+        description: 'Fast CLI for Rust',
+        topics: ['cli'],
+        license: null,
+        homepage: null,
+        createdAt: '2020-01-01',
+        pushedAt: '2026-12-01',
+        avatar: '',
+      },
+    };
+    const rows = [row({ id: 1, name: 'a/one' })];
+    const withMap = ctx({ repos, descZh: { 'a/one': 'Rust 命令行工具' } });
+    expect(selectRows(rows, state({ q: '命令行' }), withMap).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ q: 'rust' }), withMap).map((r) => r.id)).toEqual([1]);
+    // 未传映射时不应凭中文命中
+    expect(selectRows(rows, state({ q: '命令行' }), ctx({ repos }))).toHaveLength(0);
   });
 
   it('关键词中的空白被忽略', () => {

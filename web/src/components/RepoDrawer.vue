@@ -3,6 +3,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n';
 import type { RepoMeta, RepoRow, SeriesFile, WindowKey } from '../../../shared/types.js';
 import type { ResolvedTheme } from '../composables/useTheme.js';
+import { descriptionOf } from '../lib/desc.js';
+import { DESC_ZH } from '../lib/descMap.js';
 import { compact } from '../lib/format.js';
 import { toChartData } from '../lib/series.js';
 import StarChart from './StarChart.vue';
@@ -20,7 +22,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'close'): void }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
+
+const description = computed(() =>
+  descriptionOf(props.meta, locale.value === 'en' ? 'en' : 'zh-CN', DESC_ZH),
+);
 
 const panel = ref<HTMLElement | null>(null);
 
@@ -89,8 +95,8 @@ watch(
       </header>
 
       <div class="drawer-body">
-        <p v-if="meta?.description">
-          {{ meta.description }}
+        <p v-if="description">
+          {{ description }}
         </p>
         <p
           v-else-if="meta === null"

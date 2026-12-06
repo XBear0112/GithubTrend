@@ -5,6 +5,8 @@ export interface SelectContext {
   asOf: string;
   repos: Record<string, RepoMeta> | null;
   topN: number;
+  /** 中文描述映射：关键词同时匹配中文描述；缺省则只匹配原文。 */
+  descZh?: Readonly<Record<string, string>>;
 }
 
 export interface LangCount {
@@ -52,7 +54,8 @@ export function selectRows(
 
     if (tokens.length > 0) {
       const meta = repos?.[String(row.id)];
-      const haystack = [row.name, meta?.description ?? '', ...(meta?.topics ?? [])]
+      const zh = meta === undefined ? '' : (ctx.descZh?.[meta.name] ?? '');
+      const haystack = [row.name, meta?.description ?? '', zh, ...(meta?.topics ?? [])]
         .join('\u0000')
         .toLowerCase();
       for (const token of tokens) {

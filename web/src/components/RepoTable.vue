@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { RepoMeta, RepoRow } from '../../../shared/types.js';
+import { descriptionOf } from '../lib/desc.js';
+import { DESC_ZH } from '../lib/descMap.js';
 import { compact, percent, ratio, signed } from '../lib/format.js';
 import type { SortKey } from '../lib/query.js';
 
@@ -13,7 +15,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{ (e: 'select', row: RepoRow): void }>();
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 
 const PAGE = 50;
 const limit = ref(PAGE);
@@ -29,6 +31,11 @@ const visible = computed(() => props.rows.slice(0, limit.value));
 
 function metaOf(row: RepoRow): RepoMeta | null {
   return props.repos?.[String(row.id)] ?? null;
+}
+
+/** 中文界面优先中文映射；title 悬停显示完整描述。返回 undefined 以匹配 title 属性类型。 */
+function descOf(row: RepoRow): string | undefined {
+  return descriptionOf(metaOf(row), locale.value === 'en' ? 'en' : 'zh-CN', DESC_ZH) ?? undefined;
 }
 
 function initial(row: RepoRow): string {
@@ -167,13 +174,19 @@ function showMore(): void {
               >{{ row.name }}</a>
             </div>
             <p class="repo-sub">
-              <span v-if="metaOf(row)?.description">{{ metaOf(row)?.description }}</span>
+              <span
+                v-if="descOf(row)"
+                :title="descOf(row)"
+              >{{ descOf(row) }}</span>
               <span>{{ t('table.rel') }}：{{ relText(row) }}</span>
               <span>{{ t('table.accel') }}：{{ accelText(row) }}</span>
             </p>
           </td>
           <td class="col-wide desc">
-            <span v-if="metaOf(row)?.description">{{ metaOf(row)?.description }}</span>
+            <span
+              v-if="descOf(row)"
+              :title="descOf(row)"
+            >{{ descOf(row) }}</span>
             <span
               v-else
               class="muted"

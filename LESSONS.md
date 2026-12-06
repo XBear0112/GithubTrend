@@ -114,3 +114,48 @@
 - **修复**：`tests/workflow.test.ts` 识别 YAML 块标量指示符 `/^[|>][+-]?\d*$/`，并新增正向回归用例断言多行脚本体确实包含 `git push -f` 与 `dist/data/`。
 - **预防**：所有基于文本/正则抽取的负向安全断言，必须附带「抽取结果确实命中预期片段」的正向断言。
 - **影响范围**：tests/workflow.test.ts、YAML 静态检查、负向断言
+
+### [2026-12-06] PowerShell 内联 `node -e` 复杂脚本会被引号与转义破坏
+
+- **状态**：已闭环
+- **现象**：`git show FETCH_HEAD:repos.json | node -e "…"` 首次成功，第二次在脚本含 `'\t'` 与多层引号时报 `SyntaxError: Invalid or unexpected token`，退出码 1。
+- **根因**：PowerShell 字符串转义（反引号）、双引号边界与工具层传参三层叠加，脚本里只要出现制表符或引号组合，实际执行的字符串就与源码不再一致。
+- **修复**：把脚本写入 `$env:TEMP\*.mjs`（PowerShell 单引号 here-string `@'…'@` 原样保留），再用 `node <文件>` 执行。
+- **预防**：PowerShell 下需要多行或含引号/转义的 node 脚本，一律写临时 `.mjs`/ `.cjs` 文件执行，禁止内联 `node -e`；仅无引号的单行探测命令可内联。
+- **影响范围**：PowerShell、node -e、命令行引号、数据统计脚本
+
+### [2026-12-06] 被 tests 导入的前端模块不能直接 import JSON（node 侧 tsconfig 为 NodeNext）
+
+- **状态**：已闭环
+- **现象**：`web/src/lib/desc.ts` 中 `import zhMap from '../../../config/descriptions.zh.json'` 触发 `TS1543: Importing a JSON file into an ECMAScript module requires a 'type: "json"' import attribute when 'module' is set to 'NodeNext'`。
+- **根因**：`tsconfig.node.json`（module NodeNext）包含 `tests/**/*.ts`，测试导入 `web/src/lib/*` 会把这些文件拉进 node 侧类型检查；NodeNext 对 JSON 模块强制要求导入属性，而 `tsconfig.web.json`（Bundler）不需要，两侧约束无法同时满足。
+- **修复**：逻辑与数据分离——`web/src/lib/desc.ts` 只接收映射参数；JSON 导入隔离到仅前端引用的 `web/src/lib/descMap.ts`；映射文件校验测试改用 `readFileSync` + `JSON.parse`（`tests/web/desc.test.ts`）。
+- **预防**：任何会被 `tests/**` 导入的前端模块都不得直接 import JSON 或其他静态资源；需要时放进只被组件引用、不被测试导入的模块，或在测试里用文件读取。
+- **影响范围**：tsconfig.node.json、tsconfig.web.json、web/src/lib、tests/web、JSON 导入、NodeNext
+
+### [2026-12-06] Vue 模板 `:title` 等 DOM 属性绑定不接受 null
+
+- **状态**：已闭环
+- **现象**：`RepoTable.vue` 中 `:title="descOf(row)"`（返回 `string | null`）报 `TS2322: Type 'string | null' is not assignable to type 'string | undefined'`。
+- **根因**：DOM 属性类型为 `string | undefined`，`null` 不在联合类型内；可空值必须先归一。
+- **修复**：`descOf` 返回 `descriptionOf(...) ?? undefined`（`web/src/components/RepoTable.vue`）。
+- **预防**：绑定 `title` / `alt` / `aria-*` 等 DOM 属性的表达式统一用 `?? undefined` 归一，不要直接传可空值。
+- **影响范围**：Vue 模板、DOM 属性类型、RepoTable.vue
+
+### [2026-12-06] 会话浏览器截图在长列表页面上超时，且失败后该标签页持续无响应
+
+- **状态**：待闭环（截图能力本身未修复，仅有规避方案）
+- **现象**：对渲染 200 行表格的 `http://127.0.0.1:5173/` 调用 `screenshot` 连续两次 90s 超时（`Timed out after 90s waiting for the browser (screenshot)`），随后同一标签页的 `evaluate` / `page_health` 也全部 90s 超时；`tab_close` + `tab_open` 新开标签页后 `evaluate` 立即恢复正常。
+- **根因**：截图走浏览器扩展的整页捕获路径，在 DOM 很大时超时；超时后该标签页的调试通道处于挂起状态，后续所有调用都排队等待同一通道，因此表现为「整个标签页死了」而不是单次调用失败。
+- **修复**：放弃截图，改用 `evaluate` 做 DOM 断言（`clientHeight` / `scrollHeight` / `getComputedStyle` / `getAttribute('title')`）完成布局与悬停属性验证；标签页无响应时直接 `tab_close` 再 `tab_open`。
+- **预防**：验证页面行为优先用 `evaluate` 断言而非截图；一旦某个浏览器调用 90s 超时，不要在同一标签页上继续重试其他调用，先换新标签页。
+- **影响范围**：会话浏览器、screenshot、evaluate、tab_close、长列表页面验证
+
+### [2026-12-06] 本机未配置 git 身份导致 commit 失败，而 push 仍返回成功
+
+- **状态**：已闭环
+- **现象**：`git commit` 报 `Author identity unknown … fatal: unable to auto-detect email address (got '15482@David_Laptop.(none)')`，退出码 128；紧接着的 `git push origin main` 却输出 `Everything up-to-date` 且退出码 0，远程 HEAD 仍停在旧提交。
+- **根因**：仓库级与全局都没有 `user.name` / `user.email`，git 无法从主机名推断可用身份；push 的成败只取决于「是否有新提交可推」，没有新提交时它必然返回成功，于是「commit 失败 + push 成功」看起来像已完成。
+- **修复**：经用户确认后写入仓库级 `git config user.name / user.email`（沿用现有提交作者 `XBear0112 <XBear0112@users.noreply.github.com>`，不改全局），再 commit + push。
+- **预防**：任何 commit 前先执行 `git config --get user.email` 确认身份；push 之后必须用 `git ls-remote --heads origin <branch>` 与本地 HEAD 比对，确认远端确实前进，不能只看 push 的退出码。
+- **影响范围**：git commit、git push、Windows、提交身份、发布流程
