@@ -49,6 +49,7 @@ export async function run(opts: RunOptions): Promise<Meta> {
     concurrency: cfg.concurrency,
     searchMinIntervalMs: cfg.searchMinIntervalMs,
     maxRateLimitWaitMs: cfg.maxRateLimitWaitMs,
+    requestTimeoutMs: cfg.requestTimeoutMs,
   });
 
   // 2. 配额预检（LESSONS：先 /rate_limit 再按配额缩池）
@@ -78,25 +79,33 @@ export async function run(opts: RunOptions): Promise<Meta> {
 
   const trendingIds = new Set<number>();
   const extraCap = Math.min(cfg.trendingExtraFetchCap, opts.limit ?? cfg.trendingExtraFetchCap);
-  let extraFetched = 0;
+  // 先分类：命中候选的直接入池，未命中的按小写名去重后截取前 extraCap 个并发补抓。
+  const missingNames: string[] = [];
+  const seenMissing = new Set<string>();
   for (const name of trending.names) {
-    const hit = byLowerName.get(name.toLowerCase());
+    const lower = name.toLowerCase();
+    const hit = byLowerName.get(lower);
     if (hit !== undefined) {
       trendingIds.add(hit.id);
       continue;
     }
-    if (extraFetched >= extraCap) continue;
-    extraFetched += 1;
-    try {
-      const repo = await fetchRepo(client, name);
-      candidates.set(repo.id, repo);
-      byLowerName.set(repo.name.toLowerCase(), repo);
-      trendingIds.add(repo.id);
-    } catch (err) {
-      if (!(err instanceof NotFoundError)) throw err;
-      warnings.push(`trending repo not found: ${name}`);
-    }
+    if (seenMissing.has(lower)) continue;
+    seenMissing.add(lower);
+    if (missingNames.length >= extraCap) continue;
+    missingNames.push(name);
   }
+  await Promise.all(
+    missingNames.map(async (name) => {
+      try {
+        const repo = await fetchRepo(client, name);
+        candidates.set(repo.id, repo);
+        trendingIds.add(repo.id);
+      } catch (err) {
+        if (!(err instanceof NotFoundError)) throw err;
+        warnings.push(`trending repo not found: ${name}`);
+      }
+    }),
+  );
 
   // 7. 账本
   const counts = new Map<number, number>();
@@ -244,7 +253,7 @@ export async function run(opts: RunOptions): Promise<Meta> {
 
   // 15. 写盘（dry-run 不写）
   if (opts.dryRun !== true) {
-    await writeOutput(opts.out, { meta, snapshot, repos, series: seriesFiles, ledger, pool }, { includeState: true });
+    await writeOutput(opts.out, { meta, snapshot, repos, series: seriesFiles, ledger, pool }, { includeState: true, snapshotKeepDays: cfg.snapshotKeepDays });
   }
   return meta;
 }

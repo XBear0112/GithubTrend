@@ -1,5 +1,39 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_STATE, isValidDate, parseQuery, toQuery, type ViewState } from '../../web/src/lib/query.js';
+import type { RepoRow, Snapshot, WindowKey } from '../../shared/types.js';
+import {
+  DEFAULT_STATE,
+  findRepoRow,
+  isValidDate,
+  parseQuery,
+  toQuery,
+  type ViewState,
+} from '../../web/src/lib/query.js';
+
+function row(id: number, gain: number): RepoRow {
+  return {
+    id,
+    name: 'owner/repo-' + id,
+    lang: 'Go',
+    stars: 1000,
+    gain,
+    prevGain: null,
+    rel: null,
+    createdAt: '2026-01-01',
+    rankDelta: null,
+  };
+}
+
+const snapshot: Snapshot = {
+  asOf: '2026-12-08',
+  generatedAt: '2026-12-08T00:00:00Z',
+  windows: {
+    7: [row(1, 10), row(2, 20)],
+    14: [row(2, 200)],
+    30: [row(3, 300)],
+    90: [],
+    180: [row(4, 400)],
+  },
+};
 
 describe('parseQuery', () => {
   it('空记录与 null/undefined 回退默认值', () => {
@@ -62,6 +96,35 @@ describe('parseQuery', () => {
     expect(parseQuery({ w: [null, '14'] }).w).toBe(14);
     expect(parseQuery({ w: [] }).w).toBe(7);
   });
+
+  it('repo：仅接受正整数字符串', () => {
+    expect(parseQuery({ repo: '1' }).repo).toBe(1);
+    expect(parseQuery({ repo: '123456' }).repo).toBe(123456);
+    expect(parseQuery({ repo: '9007199254740991' }).repo).toBe(9007199254740991);
+    expect(parseQuery({ repo: ['42', '7'] }).repo).toBe(42);
+  });
+
+  it('repo：非法值一律回退 null', () => {
+    for (const bad of [
+      '',
+      '0',
+      '-1',
+      '1.5',
+      '1e3',
+      '007',
+      'abc',
+      ' 12',
+      '12 ',
+      '+12',
+      '9007199254740992',
+      '99999999999999999999',
+      '12abc',
+    ]) {
+      expect(parseQuery({ repo: bad }).repo).toBeNull();
+    }
+    expect(parseQuery({ repo: [] }).repo).toBeNull();
+    expect(parseQuery({}).repo).toBeNull();
+  });
 });
 
 describe('toQuery', () => {
@@ -70,7 +133,15 @@ describe('toQuery', () => {
   });
 
   it('仅输出与默认值不同的键', () => {
-    const state: ViewState = { w: 30, sort: 'rel', lang: 'Go', q: 'cli', onlyNew: true, date: '2026-12-01' };
+    const state: ViewState = {
+      w: 30,
+      sort: 'rel',
+      lang: 'Go',
+      q: 'cli',
+      onlyNew: true,
+      date: '2026-12-01',
+      repo: 42,
+    };
     expect(toQuery(state)).toEqual({
       w: '30',
       sort: 'rel',
@@ -78,17 +149,53 @@ describe('toQuery', () => {
       q: 'cli',
       new: '1',
       date: '2026-12-01',
+      repo: '42',
     });
+  });
+
+  it('repo 为 null 时不写键', () => {
+    expect(toQuery({ ...DEFAULT_STATE, repo: null })).toEqual({});
   });
 
   it('与 parseQuery 往返一致', () => {
     const states: ViewState[] = [
       DEFAULT_STATE,
-      { w: 180, sort: 'accel', lang: '__none__', q: 'a b', onlyNew: true, date: '2026-11-28' },
-      { w: 14, sort: 'gain', lang: null, q: '', onlyNew: false, date: null },
+      { w: 180, sort: 'accel', lang: '__none__', q: 'a b', onlyNew: true, date: '2026-11-28', repo: 7 },
+      { w: 14, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: null },
+      { w: 7, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: 9007199254740991 },
     ];
     for (const state of states) {
       expect(parseQuery(toQuery(state))).toEqual(state);
+    }
+  });
+});
+
+describe('findRepoRow', () => {
+  it('snapshot 或 id 为 null 时返回 null', () => {
+    expect(findRepoRow(null, 7, 1)).toBeNull();
+    expect(findRepoRow(snapshot, 7, null)).toBeNull();
+  });
+
+  it('当前窗口优先', () => {
+    // id=2 同时存在于 7 天与 14 天窗口，命中必须取当前窗口的那一行。
+    expect(findRepoRow(snapshot, 7, 2)?.gain).toBe(20);
+    expect(findRepoRow(snapshot, 14, 2)?.gain).toBe(200);
+  });
+
+  it('当前窗口未命中时按 WINDOW_KEYS 顺序跨窗口兜底', () => {
+    expect(findRepoRow(snapshot, 90, 4)?.gain).toBe(400);
+    expect(findRepoRow(snapshot, 180, 1)?.gain).toBe(10);
+    expect(findRepoRow(snapshot, 90, 3)?.gain).toBe(300);
+  });
+
+  it('全部窗口都未命中返回 null', () => {
+    expect(findRepoRow(snapshot, 7, 999)).toBeNull();
+  });
+
+  it('窗口键完整覆盖：任意窗口下同一 id 都能解析', () => {
+    const keys: WindowKey[] = [7, 14, 30, 90, 180];
+    for (const w of keys) {
+      expect(findRepoRow(snapshot, w, 4)).not.toBeNull();
     }
   });
 });

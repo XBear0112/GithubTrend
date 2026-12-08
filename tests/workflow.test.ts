@@ -97,7 +97,7 @@ describe('.github/workflows/pipeline.yml', () => {
   });
 
   it('deploys to GitHub Pages with a repository-scoped base', () => {
-    expect(yaml).toContain('actions/deploy-pages@v4');
+    expect(yaml).toContain('actions/deploy-pages@v5');
     expect(yaml).toContain('actions/upload-pages-artifact@v3');
     expect(yaml).toContain('actions/configure-pages@v5');
     expect(yaml).toMatch(/VITE_BASE: \/\$\{\{ github\.event\.repository\.name \}\}\//);
@@ -117,7 +117,7 @@ describe('.github/workflows/pipeline.yml', () => {
     expect(deployJob).toMatch(/^\s*needs: build\s*$/m);
     expect(deployJob).toMatch(/!cancelled\(\)\s*&&\s*needs\.build\.result == 'success'/);
     expect(deployJob).toContain('actions/configure-pages@v5');
-    expect(deployJob).toContain('actions/deploy-pages@v4');
+    expect(deployJob).toContain('actions/deploy-pages@v5');
     expect(deployJob).toMatch(/pages: write/);
     expect(deployJob).toMatch(/id-token: write/);
 
@@ -149,5 +149,45 @@ describe('.github/workflows/pipeline.yml', () => {
     expect(blocks.length).toBeGreaterThan(0);
     expect(blocks.some((b) => b.includes('git push -f'))).toBe(true);
     for (const block of blocks) expect(block).not.toContain('${{');
+  });
+
+  it('upgrades deploy-pages to v5 (Node 24 runtime)', () => {
+    expect(yaml).toContain('actions/deploy-pages@v5');
+    expect(yaml).not.toContain('actions/deploy-pages@v4');
+    expect(jobBlock(yaml, 'deploy')).toContain('actions/deploy-pages@v5');
+  });
+
+  it('build job runs lint/typecheck/test before npm run build', () => {
+    const buildJob = jobBlock(yaml, 'build');
+    const lint = buildJob.indexOf('npm run lint');
+    const typecheck = buildJob.indexOf('npm run typecheck');
+    const test = buildJob.indexOf('npm test');
+    const build = buildJob.indexOf('npm run build');
+    expect(lint).toBeGreaterThan(-1);
+    expect(typecheck).toBeGreaterThan(lint);
+    expect(test).toBeGreaterThan(typecheck);
+    expect(build).toBeGreaterThan(test);
+  });
+
+  it('collect 与 build 写出 step summary，且摘要脚本不含表达式插值', () => {
+    const collectJob = jobBlock(yaml, 'collect');
+    const buildJob = jobBlock(yaml, 'build');
+    expect(collectJob).toContain('Write collection summary');
+    expect(collectJob).toContain('.data/meta.json');
+    expect(buildJob).toContain('Write build summary');
+    expect(buildJob).toContain('dist/data');
+
+    const summaryBlocks = runBlocks(yaml).filter((b) => b.includes('GITHUB_STEP_SUMMARY'));
+    expect(summaryBlocks.length).toBe(2);
+    expect(summaryBlocks.some((b) => b.includes('apiCalls.core'))).toBe(true);
+    for (const block of summaryBlocks) expect(block).not.toContain('${{');
+  });
+
+  it('collection summary 仅在 ENOENT 时降级，其余错误原样抛出', () => {
+    const block = runBlocks(yaml).find((b) => b.includes('.data/meta.json'));
+    expect(block).toBeDefined();
+    expect(block).toContain("err.code !== 'ENOENT'");
+    expect(block).toContain('throw err');
+    expect(block).not.toContain('${{');
   });
 });

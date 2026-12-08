@@ -457,6 +457,18 @@ input {
   color: var(--text-muted);
 }
 
+button.topic {
+  background: transparent;
+  cursor: pointer;
+}
+
+button.topic:hover,
+button.topic:focus-visible {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
 .kv {
   display: grid;
   grid-template-columns: max-content 1fr;

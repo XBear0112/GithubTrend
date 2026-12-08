@@ -227,3 +227,160 @@ describe('readState / readSnapshot / loadBlocklist', () => {
     await expect(loadBlocklist(missingOwners)).rejects.toBeInstanceOf(TypeError);
   });
 });
+
+describe('writeOutput 紧凑 JSON', () => {
+  it('产物为单行紧凑 JSON，无缩进与尾随换行', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    const payload = payloadOf('2026-12-01');
+    await writeOutput(dir, payload);
+
+    for (const rel of ['meta.json', 'latest.json', 'repos.json', 'series/1.json', 'snapshots/index.json']) {
+      const raw = await readFile(path.join(dir, rel), 'utf8');
+      expect(raw.includes('\n')).toBe(false);
+      expect(raw.includes('  ')).toBe(false);
+      expect(raw).toBe(JSON.stringify(JSON.parse(raw)));
+    }
+    expect(JSON.parse(await readFile(path.join(dir, 'meta.json'), 'utf8'))).toEqual(payload.meta);
+    expect(await readFile(path.join(dir, 'latest.json'), 'utf8')).toBe(JSON.stringify(payload.snapshot));
+  });
+});
+
+function snapshotWith(asOf: string, ids: number[]): Snapshot {
+  const rows = ids.map((id) => ({
+    id,
+    name: `o/r${id}`,
+    lang: null,
+    stars: 100,
+    gain: 10,
+    prevGain: null,
+    rel: null,
+    createdAt: '2020-01-01',
+    rankDelta: null,
+  }));
+  return {
+    asOf,
+    generatedAt: `${asOf}T00:00:00Z`,
+    windows: { 7: rows, 14: [], 30: [], 90: [], 180: [] },
+  };
+}
+
+function payloadWithIds(asOf: string, ids: number[], days: number[] = [1, 2, 3]): OutputPayload {
+  const base = payloadOf(asOf, ids);
+  return {
+    ...base,
+    snapshot: snapshotWith(asOf, ids),
+    series: ids.map((id) => ({ id, start: '2026-11-01', days })),
+  };
+}
+
+describe('writeOutput snapshotKeepDays', () => {
+  it('非法 snapshotKeepDays 抛 RangeError，且不写盘、不建 staging', async () => {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const root = await makeRoot();
+      const dir = path.join(root, 'data');
+      await expect(
+        writeOutput(dir, payloadOf('2026-12-01'), { snapshotKeepDays: bad }),
+      ).rejects.toBeInstanceOf(RangeError);
+      await expect(readdir(root)).resolves.toEqual([]);
+    }
+  });
+
+  it('裁剪过期快照并同步更新 index.json', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    await writeOutput(dir, payloadWithIds('2026-12-01', [1]));
+    await writeOutput(dir, payloadWithIds('2026-12-03', [2]));
+    await writeOutput(dir, payloadWithIds('2026-12-05', [3]), { snapshotKeepDays: 2 });
+
+    const tree = await treeOf(dir);
+    expect(JSON.parse(textOf(tree, 'snapshots/index.json'))).toEqual(['2026-12-05']);
+    expect(tree.has('snapshots/2026-12-01.json')).toBe(false);
+    expect(tree.has('snapshots/2026-12-03.json')).toBe(false);
+    expect(tree.has('snapshots/2026-12-05.json')).toBe(true);
+  });
+
+  it('历史仓库在次日未上榜时保留；裁剪过期快照后自动清除；当天数据覆盖旧数据', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    await writeOutput(dir, payloadWithIds('2026-12-01', [1, 2], [1, 2, 3]));
+    await writeOutput(dir, payloadWithIds('2026-12-05', [2], [9, 9, 9]));
+
+    let tree = await treeOf(dir);
+    expect(Object.keys(JSON.parse(textOf(tree, 'repos.json')) as Record<string, unknown>).sort()).toEqual(['1', '2']);
+    expect(tree.has('series/1.json')).toBe(true);
+    expect((JSON.parse(textOf(tree, 'series/2.json')) as { days: number[] }).days).toEqual([9, 9, 9]);
+
+    await writeOutput(dir, payloadWithIds('2026-12-05', [2], [9, 9, 9]), { snapshotKeepDays: 2 });
+
+    tree = await treeOf(dir);
+    expect(Object.keys(JSON.parse(textOf(tree, 'repos.json')) as Record<string, unknown>)).toEqual(['2']);
+    expect([...tree.keys()].filter((k) => k.startsWith('series/'))).toEqual(['series/2.json']);
+  });
+});
+
+function payloadWith(asOf: string, snapshotIds: number[], repoIds: number[]): OutputPayload {
+  const base = payloadOf(asOf, repoIds);
+  return {
+    ...base,
+    snapshot: snapshotWith(asOf, snapshotIds),
+    series: repoIds.map((id) => ({ id, start: '2026-11-01', days: [1, 2, 3] })),
+  };
+}
+
+describe('writeOutput 保留集与裁剪边界（回归）', () => {
+  it('cutoff 当天的快照保留，早于 cutoff 的快照被裁剪', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    await writeOutput(dir, payloadWith('2026-12-01', [1], [1]));
+    await writeOutput(dir, payloadWith('2026-12-03', [2], [2]));
+    // cutoff = addDays('2026-12-05', -(3 - 1)) = '2026-12-03'
+    await writeOutput(dir, payloadWith('2026-12-05', [3], [3]), { snapshotKeepDays: 3 });
+
+    const tree = await treeOf(dir);
+    expect(tree.has('snapshots/2026-12-03.json')).toBe(true);
+    expect(tree.has('snapshots/2026-12-01.json')).toBe(false);
+    expect(JSON.parse(textOf(tree, 'snapshots/index.json'))).toEqual(['2026-12-03', '2026-12-05']);
+    // 仅被裁剪快照独占的仓库随之淘汰
+    expect(Object.keys(JSON.parse(textOf(tree, 'repos.json')) as Record<string, unknown>).sort()).toEqual(['2', '3']);
+    expect([...tree.keys()].filter((k) => k.startsWith('series/')).sort()).toEqual(['series/2.json', 'series/3.json']);
+  });
+
+  it('当天写入对 repos.json 做字段级覆盖，而非仅保留 key', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    await writeOutput(dir, payloadWith('2026-12-01', [2], [2]));
+
+    const next = payloadWith('2026-12-02', [2], [2]);
+    const before = next.repos['2'];
+    if (before === undefined) throw new Error('fixture missing repo 2');
+    next.repos['2'] = { ...before, description: 'day2 description', pushedAt: '2026-12-02' };
+    await writeOutput(dir, next);
+
+    const tree = await treeOf(dir);
+    const repos = JSON.parse(textOf(tree, 'repos.json')) as Record<
+      string,
+      { description: string | null; pushedAt: string }
+    >;
+    expect(Object.keys(repos)).toEqual(['2']);
+    expect(repos['2']?.description).toBe('day2 description');
+    expect(repos['2']?.pushedAt).toBe('2026-12-02');
+  });
+
+  it('新日期 asOf 尚未落盘时，仍按 payload.snapshot 保留旧 repos/series', async () => {
+    const root = await makeRoot();
+    const dir = path.join(root, 'data');
+    // 首日：快照只含 1，但 repos/series 含 1 与 9
+    await writeOutput(dir, payloadWith('2026-12-01', [1], [1, 9]));
+    // 次日：新快照引用 1 与 9，payload 只重写 1；keepDays=1 裁掉全部历史快照，
+    // 因此 retainedIds 只能来自内存中的 payload.snapshot。
+    await writeOutput(dir, payloadWith('2026-12-02', [1, 9], [1]), { snapshotKeepDays: 1 });
+
+    const tree = await treeOf(dir);
+    expect(tree.has('snapshots/2026-12-01.json')).toBe(false);
+    expect(JSON.parse(textOf(tree, 'snapshots/index.json'))).toEqual(['2026-12-02']);
+    expect(Object.keys(JSON.parse(textOf(tree, 'repos.json')) as Record<string, unknown>).sort()).toEqual(['1', '9']);
+    expect(tree.has('series/9.json')).toBe(true);
+    expect([...tree.keys()].filter((k) => k.startsWith('series/')).sort()).toEqual(['series/1.json', 'series/9.json']);
+  });
+});

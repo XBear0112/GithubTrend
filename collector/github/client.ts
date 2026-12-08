@@ -1,4 +1,5 @@
 import pLimit from 'p-limit';
+import { config } from '../../shared/config.js';
 
 export class RateLimitError extends Error {}
 export class NotFoundError extends Error {}
@@ -12,6 +13,8 @@ export interface ClientOptions {
   concurrency?: number;
   searchMinIntervalMs?: number;
   maxRateLimitWaitMs?: number;
+  /** 单次 HTTP 请求超时（毫秒），默认取 config.requestTimeoutMs；非有限数或 <= 0 抛 RangeError。 */
+  requestTimeoutMs?: number;
 }
 
 export interface JsonResponse<T> {
@@ -37,6 +40,16 @@ const ACCEPTED_BACKOFF_MS = [2000, 4000, 8000];
 /** 5xx 与网络错误 → 1s / 2s / 4s，共 3 次重试 */
 const SERVER_BACKOFF_MS = [1000, 2000, 4000];
 const MAX_RETRY_AFTER_RETRIES = 3;
+
+/**
+ * 响应体读取期间的瞬时错误：超时/中止/网络层 TypeError 可重试。
+ * JSON 语法错误（SyntaxError）等非瞬时错误必须原样抛出，不得静默吞掉。
+ */
+function isTransientBodyError(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false;
+  const name = (err as { name?: unknown }).name;
+  return name === 'TimeoutError' || name === 'AbortError' || err instanceof TypeError;
+}
 const MAX_RATE_LIMIT_RETRIES = 3;
 
 export class GitHubClient {
@@ -49,6 +62,7 @@ export class GitHubClient {
   private readonly limit: ReturnType<typeof pLimit>;
   private readonly searchMinIntervalMs: number;
   private readonly maxRateLimitWaitMs: number;
+  private readonly requestTimeoutMs: number;
   private searchChain: Promise<void> = Promise.resolve();
   private lastSearchStart = Number.NEGATIVE_INFINITY;
 
@@ -60,6 +74,11 @@ export class GitHubClient {
     this.limit = pLimit(Math.max(1, opts.concurrency ?? 6));
     this.searchMinIntervalMs = opts.searchMinIntervalMs ?? 2100;
     this.maxRateLimitWaitMs = opts.maxRateLimitWaitMs ?? 3_900_000;
+    const timeout = opts.requestTimeoutMs;
+    if (timeout !== undefined && (typeof timeout !== 'number' || !Number.isFinite(timeout) || timeout <= 0)) {
+      throw new RangeError(`requestTimeoutMs must be a finite positive number, got ${String(timeout)}`);
+    }
+    this.requestTimeoutMs = timeout ?? config.requestTimeoutMs;
   }
 
   async getJson<T>(
@@ -131,7 +150,10 @@ export class GitHubClient {
 
       let res: Response;
       try {
-        res = await this.fetchFn(url, { headers: this.buildHeaders() });
+        res = await this.fetchFn(url, {
+          headers: this.buildHeaders(),
+          signal: AbortSignal.timeout(this.requestTimeoutMs),
+        });
       } catch (err) {
         if (server >= SERVER_BACKOFF_MS.length) throw err;
         await this.sleep(SERVER_BACKOFF_MS[server] ?? 4000);
@@ -142,7 +164,16 @@ export class GitHubClient {
       const status = res.status;
 
       if (status === 200) {
-        const data = (await res.json()) as T;
+        // AbortSignal.timeout 在响应体读取期间仍然生效：超时必须与 fetch 失败走同一条退避路径。
+        let data: T;
+        try {
+          data = (await res.json()) as T;
+        } catch (err) {
+          if (!isTransientBodyError(err) || server >= SERVER_BACKOFF_MS.length) throw err;
+          await this.sleep(SERVER_BACKOFF_MS[server] ?? 4000);
+          server += 1;
+          continue;
+        }
         return { status, data, headers: res.headers };
       }
 
@@ -191,7 +222,15 @@ export class GitHubClient {
       }
 
       if (status >= 500) {
-        const body = await res.text();
+        let body: string;
+        try {
+          body = await res.text();
+        } catch (err) {
+          if (!isTransientBodyError(err) || server >= SERVER_BACKOFF_MS.length) throw err;
+          await this.sleep(SERVER_BACKOFF_MS[server] ?? 4000);
+          server += 1;
+          continue;
+        }
         if (server >= SERVER_BACKOFF_MS.length) {
           throw new Error(`GET ${url} failed with ${status} after ${server} retries: ${body.slice(0, 200)}`);
         }

@@ -186,6 +186,52 @@ describe('run 端到端', () => {
     expect(meta.scanned).toBe(5);
     expect(meta.poolSize).toBeLessThanOrEqual(5);
   });
+
+  it('缺失的 trending 仓库并发补抓，并按小写名去重', async () => {
+    const env = await makeEnv();
+    const fake = createFakeGitHub({
+      repos: fakeRepos(),
+      trendingNames: ['Missing/One', 'missing/one', 'Missing/Two'],
+    });
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const base = fake.fetch;
+    const isExtra = (url: string): boolean =>
+      /api\.github\.com\/repos\//i.test(url) && !url.includes('/stargazers/history');
+    const fetchFn = (async (input: unknown, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      const tracked = isExtra(url);
+      if (tracked) {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+      }
+      try {
+        return await base(input as Parameters<typeof fetch>[0], init);
+      } finally {
+        if (tracked) inFlight -= 1;
+      }
+    }) as typeof fetch;
+
+    const meta = await run({ ...optsFor(env, fake, '2026-12-05'), fetch: fetchFn });
+
+    const extraCalls = fake.requests.filter((u) => isExtra(u));
+    expect(new Set(extraCalls).size).toBe(2);
+    expect(meta.warnings.filter((w) => w.includes('trending repo not found')).length).toBe(2);
+    expect(maxInFlight).toBeGreaterThan(1);
+  });
+
+  it('extraCap 限制 trending 补抓数量', async () => {
+    const env = await makeEnv();
+    const fake = createFakeGitHub({
+      repos: fakeRepos(),
+      trendingNames: ['Missing/A', 'Missing/B', 'Missing/C'],
+    });
+    await run({ ...optsFor(env, fake, '2026-12-05'), limit: 2, dryRun: true });
+    const extraCalls = fake.requests.filter(
+      (u) => /api\.github\.com\/repos\//i.test(u) && !u.includes('/stargazers/history'),
+    );
+    expect(extraCalls.length).toBe(2);
+  });
 });
 
 describe('run 配额缩池（回归）', () => {

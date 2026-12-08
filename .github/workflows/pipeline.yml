@@ -79,6 +79,46 @@ jobs:
           git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm "data: $(date -u +%F)"
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
 
+      - name: Write collection summary
+        run: |
+          node --input-type=commonjs <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          const fs = require('fs');
+          let meta = null;
+          try {
+            meta = JSON.parse(fs.readFileSync('.data/meta.json', 'utf8'));
+          } catch (err) {
+            // 仅「文件不存在」可降级；JSON 损坏等根因必须暴露，不能静默吞掉。
+            if (!err || err.code !== 'ENOENT') throw err;
+            console.log('## Collection summary\n\nno .data/meta.json found');
+            process.exit(0);
+          }
+          const warnings = Array.isArray(meta.warnings) ? meta.warnings : [];
+          const api = meta.apiCalls || {};
+          const lines = [
+            '## Collection summary',
+            '',
+            '| metric | value |',
+            '| --- | --- |',
+            '| asOf | ' + meta.asOf + ' |',
+            '| ledgerDays | ' + meta.ledgerDays + ' |',
+            '| scanned | ' + meta.scanned + ' |',
+            '| poolSize | ' + meta.poolSize + ' |',
+            '| apiCalls.search | ' + api.search + ' |',
+            '| apiCalls.core | ' + api.core + ' |',
+            '| failures | ' + meta.failures + ' |',
+            '| warnings | ' + warnings.length + ' |',
+            '',
+            '### Warnings (first 10)',
+            '',
+          ];
+          if (warnings.length === 0) {
+            lines.push('none');
+          } else {
+            for (const w of warnings.slice(0, 10)) lines.push('- ' + String(w).replace(/\n/g, ' '));
+          }
+          console.log(lines.join('\n'));
+          JS
+
       - name: Keepalive - re-enable scheduled workflow
         env:
           GH_TOKEN: ${{ github.token }}
@@ -129,6 +169,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Quality gate
+        run: |
+          npm run lint
+          npm run typecheck
+          npm test
+
       - name: Build
         env:
           VITE_BASE: /${{ github.event.repository.name }}/
@@ -142,6 +188,23 @@ jobs:
           else
             echo "::warning::no collected data yet (.data/latest.json missing); the site will show a load error until the first collection succeeds"
           fi
+
+      - name: Write build summary
+        run: |
+          {
+            echo "## Build summary"
+            echo ""
+            if [ -d dist/data ]; then
+              size=$(du -sh dist/data | cut -f1)
+              snaps=$(find dist/data/snapshots -maxdepth 1 -name '????-??-??.json' 2>/dev/null | wc -l)
+              echo "| item | value |"
+              echo "| --- | --- |"
+              echo "| dist/data size | ${size} |"
+              echo "| snapshot files | ${snaps} |"
+            else
+              echo "no collected data in dist/data (.data/latest.json missing)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
@@ -168,4 +231,4 @@ jobs:
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5

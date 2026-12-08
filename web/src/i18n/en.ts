@@ -60,6 +60,7 @@ export default {
     license: 'License',
     created: 'Created',
     pushed: 'Last push',
+    homepage: 'Homepage',
     windows: 'Gain per window',
     noSeries: 'No curve data yet',
     noMeta: 'No repository metadata',

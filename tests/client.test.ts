@@ -167,3 +167,143 @@ describe('GitHubClient 配额与节流', () => {
     expect(h.client.calls).toEqual({ search: 2, core: 0 });
   });
 });
+
+describe('GitHubClient 请求超时', () => {
+  it('非法 requestTimeoutMs 构造抛 RangeError', () => {
+    for (const bad of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => new GitHubClient({ requestTimeoutMs: bad })).toThrow(RangeError);
+    }
+    expect(() => new GitHubClient({ requestTimeoutMs: 1000 })).not.toThrow();
+  });
+
+  it('正常请求携带 AbortSignal', async () => {
+    const signals: (AbortSignal | undefined)[] = [];
+    const fetchFn = (async (_input: unknown, init?: RequestInit): Promise<Response> => {
+      signals.push(init?.signal ?? undefined);
+      return ok();
+    }) as typeof fetch;
+    const client = new GitHubClient({
+      fetch: fetchFn,
+      sleep: async () => {},
+      now: () => 0,
+      searchMinIntervalMs: 0,
+      requestTimeoutMs: 5000,
+    });
+    await client.getJson('/repos/a/b');
+    expect(signals.length).toBe(1);
+    expect(signals[0]).toBeInstanceOf(AbortSignal);
+    expect(signals[0]?.aborted).toBe(false);
+  });
+
+  it('超时异常走网络重试退避，耗尽后抛出', async () => {
+    let attempts = 0;
+    const fetchFn = (async (): Promise<Response> => {
+      attempts += 1;
+      const err = new Error('The operation was aborted due to timeout');
+      err.name = 'TimeoutError';
+      throw err;
+    }) as typeof fetch;
+    const slept: number[] = [];
+    const client = new GitHubClient({
+      fetch: fetchFn,
+      sleep: async (ms: number) => {
+        slept.push(ms);
+      },
+      now: () => 0,
+      searchMinIntervalMs: 0,
+      requestTimeoutMs: 10,
+    });
+    await expect(client.getJson('/repos/a/b')).rejects.toThrow(/aborted/);
+    expect(attempts).toBe(4);
+    expect(slept).toEqual([1000, 2000, 4000]);
+  });
+
+  it('status 200 但 res.json() 抛 TimeoutError 时走 SERVER_BACKOFF_MS 退避后成功', async () => {
+    let attempts = 0;
+    const fetchFn = (async (): Promise<Response> => {
+      attempts += 1;
+      if (attempts <= 2) {
+        return {
+          status: 200,
+          headers: new Headers(),
+          json: async () => {
+            const err = new Error('body read timed out');
+            err.name = 'TimeoutError';
+            throw err;
+          },
+        } as unknown as Response;
+      }
+      return ok({ v: 7 });
+    }) as typeof fetch;
+    const slept: number[] = [];
+    const client = new GitHubClient({
+      fetch: fetchFn,
+      sleep: async (ms: number) => {
+        slept.push(ms);
+      },
+      now: () => 0,
+      searchMinIntervalMs: 0,
+    });
+
+    const res = await client.getJson<{ v: number }>('/repos/a/b');
+    expect(res.data.v).toBe(7);
+    expect(attempts).toBe(3);
+    expect(slept).toEqual([1000, 2000]);
+  });
+
+  it('res.json() 退避耗尽后抛出原异常', async () => {
+    let attempts = 0;
+    const fetchFn = (async (): Promise<Response> => {
+      attempts += 1;
+      return {
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          const err = new Error('body read timed out');
+          err.name = 'TimeoutError';
+          throw err;
+        },
+      } as unknown as Response;
+    }) as typeof fetch;
+    const slept: number[] = [];
+    const client = new GitHubClient({
+      fetch: fetchFn,
+      sleep: async (ms: number) => {
+        slept.push(ms);
+      },
+      now: () => 0,
+      searchMinIntervalMs: 0,
+    });
+
+    await expect(client.getJson('/repos/a/b')).rejects.toThrow(/body read timed out/);
+    expect(attempts).toBe(4);
+    expect(slept).toEqual([1000, 2000, 4000]);
+  });
+
+  it('res.json() 抛 SyntaxError 不重试，直接抛出', async () => {
+    let attempts = 0;
+    const fetchFn = (async (): Promise<Response> => {
+      attempts += 1;
+      return {
+        status: 200,
+        headers: new Headers(),
+        json: async () => {
+          throw new SyntaxError('Unexpected token < in JSON');
+        },
+      } as unknown as Response;
+    }) as typeof fetch;
+    const slept: number[] = [];
+    const client = new GitHubClient({
+      fetch: fetchFn,
+      sleep: async (ms: number) => {
+        slept.push(ms);
+      },
+      now: () => 0,
+      searchMinIntervalMs: 0,
+    });
+
+    await expect(client.getJson('/repos/a/b')).rejects.toBeInstanceOf(SyntaxError);
+    expect(attempts).toBe(1);
+    expect(slept).toEqual([]);
+  });
+});

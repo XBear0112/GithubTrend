@@ -157,7 +157,7 @@
 
 ### [2026-12-08] 同 job 内串联 `upload-pages-artifact` 与 `deploy-pages` 触发最终一致性竞态
 
-- **状态**：待闭环（本地修复与回归测试已通过，待推送至远端触发 Actions 验证）
+- **状态**：已闭环（run `#8` / `47967642912` 远端实测验证通过：`Upload Pages artifact` `02:03:32Z` 完成，`deploy` job 于 `02:03:41Z` 执行 `Deploy to GitHub Pages` 间隔 9s 成功部署）
 - **现象**：2026-12-07 定时运行（run #5, id `47784024232`）中，`collect` 成功更新 `data` 分支，`deploy` job 的 `Upload Pages artifact` 在 `09:23:21Z` 成功完成（GitHub API 可查到 artifact `id=16044509421`, `name=github-pages`, `size=1158020`），紧随其后在同一秒（`09:23:21Z`）启动的 `actions/deploy-pages@v4` 抛出 `No artifacts named "github-pages" were found for this workflow run`（`Found 0 artifact(s)`）导致部署失败。
 - **根因**：`actions/deploy-pages`（v4 与 v5 源码 `src/internal/api-client.js` 一致）的 `getArtifactMetadata()` 仅调用一次 `DefaultArtifactClient.listArtifacts()`（Twirp `ArtifactService/ListArtifacts`），**无任何重试**；而 `actions/upload-artifact@v4` 完成写入与 `ListArtifacts` 索引可见之间存在后端最终一致性延迟（数百毫秒至秒级）。两者放在同一 job 的相邻步骤时，步骤切换间隔仅毫秒级，只要索引延迟略大于切换时间就必然查到 0 个 artifact 而失败。同时，单 job 结构还会导致点击「Re-run failed jobs」时在同一 workflow run 内再次上传同名 artifact，触发 `Multiple artifacts named "github-pages" were unexpectedly found` 二次死锁。
 - **修复**：将 `.github/workflows/pipeline.yml`（lines 103–168）的单 `deploy` job 拆分为独立 `build`（`needs: collect`，`contents: read`，构建并执行 `upload-pages-artifact@v3`）与 `deploy`（`needs: build`，`pages: write` + `id-token: write`，仅执行 `configure-pages@v5` 与 `deploy-pages@v4`）；在 `tests/workflow.test.ts`（lines 44–57, 108–130）新增 job 级隔离回归测试，锁定两者不得再合回同一 job。
@@ -166,7 +166,7 @@
 
 ### [2026-12-08] GitHub Actions `needs` 链中默认 `success()` 会跨层传递祖先 job 的 `skipped` 状态
 
-- **状态**：待闭环（本地修复与回归测试已通过，待推送后实测 `push` 事件下 `deploy` 实际执行）
+- **状态**：已闭环（run `#8` / `47967642912` 远端实测 `push` 事件下 `collect=skipped`、`build=success`、`deploy=success`）
 - **现象**：run `#7`（id `47963989688`, `push`, `ef35545`）整体显示 `success`，但展开 job 明细发现 `collect` 为 `skipped`、`build` 为 `success`（已上传 `github-pages` artifact），而 `deploy`（声明了 `needs: build` 且无显式 `if`）被静默标记为 `skipped` 未执行部署。
 - **根因**：GitHub Actions 对无显式 `if:` 的 job 自动套用 `if: success()`，该状态检查沿 `needs` 依赖图回溯**全部传递祖先**而非仅看直接父 job。因此 `collect (skipped) -> build (always() -> success) -> deploy (默认 success())` 链条中，`collect` 的 `skipped` 会跨过成功的 `build` 继续传递到 `deploy`，导致 `deploy` 必然被跳过。
 - **修复**：在 `.github/workflows/pipeline.yml`（lines 151–158）为 `deploy` job 显式增加 `if: ${{ !cancelled() && needs.build.result == 'success' }}`（使用 `!cancelled()` 覆盖默认 `success()` 同时保留手动取消语义）；在 `tests/workflow.test.ts`（line 118）新增断言门禁。

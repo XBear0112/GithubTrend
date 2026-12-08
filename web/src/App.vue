@@ -14,7 +14,7 @@ import WindowTabs from './components/WindowTabs.vue';
 import { useData } from './composables/useData.js';
 import { useTheme } from './composables/useTheme.js';
 import { DESC_ZH } from './lib/descMap.js';
-import { parseQuery, toQuery, type ViewState } from './lib/query.js';
+import { findRepoRow, parseQuery, toQuery, type ViewState } from './lib/query.js';
 import { languages, selectRows } from './lib/view.js';
 
 const route = useRoute();
@@ -49,32 +49,39 @@ const busy = computed(() => loading.value || snapshotLoading.value);
 const isHistory = computed(() => state.value.date !== null);
 const showColdStart = computed(() => state.value.date === null && meta.value !== null);
 
-const selected = ref<RepoRow | null>(null);
+// 选中行由 URL 派生：?repo=<id> 即可直达详情，刷新与分享都能复现。
+const selected = computed<RepoRow | null>(() =>
+  findRepoRow(snapshot.value, state.value.w, state.value.repo),
+);
 const series = ref<SeriesFile | null>(null);
 const seriesLoading = ref(false);
 let seriesSeq = 0;
 
-watch(selected, (row) => {
-  // 每次切换都自增序号：旧仓库的慢响应晚到时不得覆盖当前仓库的曲线，
-  // 关闭抽屉（row === null）同样要作废在途请求。
-  const seq = ++seriesSeq;
-  series.value = null;
-  if (row === null) {
-    seriesLoading.value = false;
-    return;
-  }
-  seriesLoading.value = true;
-  void loadSeries(row.id)
-    .then((file) => {
-      if (seq === seriesSeq) series.value = file;
-    })
-    .catch(() => {
-      if (seq === seriesSeq) series.value = null;
-    })
-    .finally(() => {
-      if (seq === seriesSeq) seriesLoading.value = false;
-    });
-});
+watch(
+  () => selected.value?.id ?? null,
+  (id) => {
+    // 每次切换都自增序号：旧仓库的慢响应晚到时不得覆盖当前仓库的曲线，
+    // 关闭抽屉（id === null）同样要作废在途请求。
+    const seq = ++seriesSeq;
+    series.value = null;
+    if (id === null) {
+      seriesLoading.value = false;
+      return;
+    }
+    seriesLoading.value = true;
+    void loadSeries(id)
+      .then((file) => {
+        if (seq === seriesSeq) series.value = file;
+      })
+      .catch(() => {
+        if (seq === seriesSeq) series.value = null;
+      })
+      .finally(() => {
+        if (seq === seriesSeq) seriesLoading.value = false;
+      });
+  },
+  { immediate: true },
+);
 
 const drawerMeta = computed(() =>
   selected.value === null ? null : (repos.value?.[String(selected.value.id)] ?? null),
@@ -187,7 +194,7 @@ watch(
         :rows="rows"
         :repos="repos"
         :sort="state.sort"
-        @select="selected = $event"
+        @select="update({ repo: $event.id })"
       />
     </main>
 
@@ -202,7 +209,8 @@ watch(
       :w="state.w"
       :windows="drawerWindows"
       :theme="resolved"
-      @close="selected = null"
+      @close="update({ repo: null })"
+      @select-topic="update({ q: $event, repo: null })"
     />
   </div>
 </template>

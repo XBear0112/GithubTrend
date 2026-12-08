@@ -60,6 +60,7 @@ export default {
     license: 'License',
     created: '创建日期',
     pushed: '最近 push',
+    homepage: '官网',
     windows: '各窗口增量',
     noSeries: '暂无曲线数据',
     noMeta: '暂无仓库元信息',

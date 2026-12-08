@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { RepoMeta, RepoRow, SeriesFile, WindowKey } from '../../../shared/types.js';
 import type { ResolvedTheme } from '../composables/useTheme.js';
@@ -7,7 +7,10 @@ import { descriptionOf } from '../lib/desc.js';
 import { DESC_ZH } from '../lib/descMap.js';
 import { compact } from '../lib/format.js';
 import { toChartData } from '../lib/series.js';
-import StarChart from './StarChart.vue';
+import { safeHttpUrl } from '../lib/url.js';
+
+// ECharts 体积远大于首屏其余代码：按需异步加载，让打包器拆出独立 chunk。
+const StarChart = defineAsyncComponent(() => import('./StarChart.vue'));
 
 const props = defineProps<{
   row: RepoRow | null;
@@ -20,7 +23,7 @@ const props = defineProps<{
   theme: ResolvedTheme;
 }>();
 
-const emit = defineEmits<{ (e: 'close'): void }>();
+const emit = defineEmits<{ (e: 'close'): void; (e: 'select-topic', topic: string): void }>();
 
 const { t, locale } = useI18n();
 
@@ -34,6 +37,9 @@ const chartData = computed(() => {
   if (props.row === null || props.series === null || props.asOf === '') return null;
   return toChartData(props.series, props.asOf, props.w);
 });
+
+/** 仅 http/https 链接可渲染，非安全协议与非法值一律 null（不渲染条目）。 */
+const homepageUrl = computed(() => safeHttpUrl(props.meta?.homepage));
 
 function onKeydown(event: KeyboardEvent): void {
   // 监听常驻全局，抽屉关闭（row === null）时不得再响应 Esc。
@@ -49,14 +55,16 @@ onBeforeUnmount(() => {
 });
 
 // 组件常驻挂载、内容由 v-if 控制：必须在 row 变为非空且 DOM 更新后焦点才移入。
+// 只监听 id：同一仓库打开期间切换其他 query 参数时不得重复抢焦点；immediate 保证 ?repo= 直达也能聚焦。
 watch(
-  () => props.row,
-  (row) => {
-    if (row === null) return;
+  () => props.row?.id ?? null,
+  (id) => {
+    if (id === null) return;
     void nextTick(() => {
       panel.value?.focus();
     });
   },
+  { immediate: true },
 );
 </script>
 
@@ -112,9 +120,14 @@ watch(
           <li
             v-for="topic in meta.topics"
             :key="topic"
-            class="topic"
           >
-            {{ topic }}
+            <button
+              type="button"
+              class="topic"
+              @click="emit('select-topic', topic)"
+            >
+              {{ topic }}
+            </button>
           </li>
         </ul>
 
@@ -131,6 +144,16 @@ watch(
           <dd>{{ meta?.createdAt ?? row.createdAt }}</dd>
           <dt>{{ t('drawer.pushed') }}</dt>
           <dd>{{ meta?.pushedAt ?? '—' }}</dd>
+          <template v-if="homepageUrl !== null">
+            <dt>{{ t('drawer.homepage') }}</dt>
+            <dd>
+              <a
+                :href="homepageUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+              >{{ homepageUrl }}</a>
+            </dd>
+          </template>
         </dl>
 
         <h3 class="drawer-sub">

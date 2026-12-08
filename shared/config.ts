@@ -38,6 +38,10 @@ export const config = {
   trendingExtraFetchCap: 400,
   searchMinIntervalMs: 2100,
   maxRateLimitWaitMs: 3_900_000,
+  /** 快照保留天数上限：早于 cutoff 的历史快照在写盘时裁剪。 */
+  snapshotKeepDays: 180,
+  /** 单次 GitHub API HTTP 请求超时（毫秒）。 */
+  requestTimeoutMs: 30_000,
 } as const;
 
 export type Config = typeof config;
