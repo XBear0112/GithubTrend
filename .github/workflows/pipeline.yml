@@ -100,18 +100,13 @@ jobs:
             echo "main is fresh; no keepalive commit needed"
           fi
 
-  deploy:
+  build:
     needs: collect
-    # push 事件时 collect 被跳过，但仍需部署页面
+    # push 事件时 collect 被跳过，但仍需构建并部署页面
     if: ${{ always() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Checkout main
         uses: actions/checkout@v4
@@ -148,13 +143,25 @@ jobs:
             echo "::warning::no collected data yet (.data/latest.json missing); the site will show a load error until the first collection succeeds"
           fi
 
-      - name: Configure Pages
-        uses: actions/configure-pages@v5
-
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist
+
+  deploy:
+    # 独立部署 job：与 upload-pages-artifact 隔离，避免同 job 内 ListArtifacts 最终一致性竞态，
+    # 且失败后点 "Re-run failed jobs" 不会二次上传 github-pages artifact
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
 
       - name: Deploy to GitHub Pages
         id: deployment

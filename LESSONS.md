@@ -159,3 +159,12 @@
 - **修复**：经用户确认后写入仓库级 `git config user.name / user.email`（沿用现有提交作者 `XBear0112 <XBear0112@users.noreply.github.com>`，不改全局），再 commit + push。
 - **预防**：任何 commit 前先执行 `git config --get user.email` 确认身份；push 之后必须用 `git ls-remote --heads origin <branch>` 与本地 HEAD 比对，确认远端确实前进，不能只看 push 的退出码。
 - **影响范围**：git commit、git push、Windows、提交身份、发布流程
+
+### [2026-12-08] 同 job 内串联 `upload-pages-artifact` 与 `deploy-pages` 触发最终一致性竞态
+
+- **状态**：待闭环（本地修复与回归测试已通过，待推送至远端触发 Actions 验证）
+- **现象**：2026-12-07 定时运行（run #5, id `47784024232`）中，`collect` 成功更新 `data` 分支，`deploy` job 的 `Upload Pages artifact` 在 `09:23:21Z` 成功完成（GitHub API 可查到 artifact `id=16044509421`, `name=github-pages`, `size=1158020`），紧随其后在同一秒（`09:23:21Z`）启动的 `actions/deploy-pages@v4` 抛出 `No artifacts named "github-pages" were found for this workflow run`（`Found 0 artifact(s)`）导致部署失败。
+- **根因**：`actions/deploy-pages`（v4 与 v5 源码 `src/internal/api-client.js` 一致）的 `getArtifactMetadata()` 仅调用一次 `DefaultArtifactClient.listArtifacts()`（Twirp `ArtifactService/ListArtifacts`），**无任何重试**；而 `actions/upload-artifact@v4` 完成写入与 `ListArtifacts` 索引可见之间存在后端最终一致性延迟（数百毫秒至秒级）。两者放在同一 job 的相邻步骤时，步骤切换间隔仅毫秒级，只要索引延迟略大于切换时间就必然查到 0 个 artifact 而失败。同时，单 job 结构还会导致点击「Re-run failed jobs」时在同一 workflow run 内再次上传同名 artifact，触发 `Multiple artifacts named "github-pages" were unexpectedly found` 二次死锁。
+- **修复**：将 `.github/workflows/pipeline.yml`（lines 103–168）的单 `deploy` job 拆分为独立 `build`（`needs: collect`，`contents: read`，构建并执行 `upload-pages-artifact@v3`）与 `deploy`（`needs: build`，`pages: write` + `id-token: write`，仅执行 `configure-pages@v5` 与 `deploy-pages@v4`）；在 `tests/workflow.test.ts`（lines 44–57, 108–130）新增 job 级隔离回归测试，锁定两者不得再合回同一 job。
+- **预防**：凡使用 GitHub Pages Actions 部署的工作流，一律将「构建 + `upload-pages-artifact`」与「`deploy-pages`」拆分为两个通过 `needs:` 串联的独立 job，并在 `tests/workflow.test.ts` 中通过 job 块正/负向断言持续门禁（同时实现 `npm ci` 与 `pages: write`/`id-token: write` 的最小权限隔离）。
+- **影响范围**：.github/workflows/pipeline.yml、tests/workflow.test.ts、GitHub Pages、upload-pages-artifact、deploy-pages、Actions artifact 最终一致性

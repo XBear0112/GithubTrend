@@ -41,6 +41,21 @@ function runBlocks(text: string): string[] {
   return blocks;
 }
 
+/** 取出 jobs: 下的单个 job 文本块，用于 job 级隔离断言。 */
+function jobBlock(text: string, jobName: string): string {
+  const lines = text.split(/\r?\n/);
+  const header = new RegExp(`^  ${jobName}:\\s*$`);
+  const start = lines.findIndex((l) => header.test(l));
+  if (start === -1) return '';
+  const buf: string[] = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    const line = lines[i] ?? '';
+    if (line.trim() !== '' && !line.startsWith('    ')) break;
+    buf.push(line);
+  }
+  return buf.join('\n');
+}
+
 describe('.github/workflows/pipeline.yml', () => {
   it('declares the three triggers and the daily cron', () => {
     expect(yaml).toMatch(/^\s*schedule:\s*$/m);
@@ -87,6 +102,30 @@ describe('.github/workflows/pipeline.yml', () => {
     expect(yaml).toContain('actions/configure-pages@v5');
     expect(yaml).toMatch(/VITE_BASE: \/\$\{\{ github\.event\.repository\.name \}\}\//);
     expect(yaml).toMatch(/needs\.collect\.result == 'skipped'/);
+  });
+
+  it('separates build/upload from deploy-pages into distinct jobs', () => {
+    const buildJob = jobBlock(yaml, 'build');
+    const deployJob = jobBlock(yaml, 'deploy');
+
+    // 正向断言：确认两个 job 块确实被正确抽取
+    expect(buildJob).toMatch(/^\s*needs: collect\s*$/m);
+    expect(buildJob).toMatch(/needs\.collect\.result == 'skipped'/);
+    expect(buildJob).toContain('actions/upload-pages-artifact@v3');
+    expect(buildJob).toContain('npm run build');
+
+    expect(deployJob).toMatch(/^\s*needs: build\s*$/m);
+    expect(deployJob).toContain('actions/configure-pages@v5');
+    expect(deployJob).toContain('actions/deploy-pages@v4');
+    expect(deployJob).toMatch(/pages: write/);
+    expect(deployJob).toMatch(/id-token: write/);
+
+    // 负向断言：禁止 upload-pages-artifact 与 deploy-pages 合并到同一 job，且 build 不持部署写权限
+    expect(buildJob).not.toContain('actions/deploy-pages');
+    expect(buildJob).not.toMatch(/pages: write/);
+    expect(buildJob).not.toMatch(/id-token: write/);
+    expect(deployJob).not.toContain('actions/upload-pages-artifact');
+    expect(deployJob).not.toContain('npm ci');
   });
 
   it('never echoes the token', () => {
