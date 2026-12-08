@@ -1,13 +1,13 @@
 # LESSONS.md — 项目教训库
 
-> 由 Agent 维护。每次踩坑都要留下「现象 → 根因 → 修复 → 预防」四要素，
-> 让同一个坑不再被踩第二次。格式不确定时照抄下面的模板。
+> 由 Agent 维护。每次踩坑都要留下「现象 → 根因 → 修复 → 预防」四要素，让同一个坑不再被踩第二次。本文件随项目提交，仅记录本项目特有教训。
 
 ## 检索约定
 
-- 每个新任务**开始前**先读本文件，按模块名 / 关键字检索，命中项的「预防」直接进入本次检查清单
-- 「影响范围」字段用于按模块定位，是检索的主要维度
-- 条目只增不删；问题被真正解决后，在该条「状态」标注 `已闭环`
+- 每个新任务**开始前**先检索本文件（按模块名 / 关键字），命中项的「预防」直接进入本次检查清单。
+- 「影响范围」字段用于按模块定位，是检索的主要维度。
+- 条目只增不删；问题真正解决后将「状态」标为 `已闭环`。
+- 同一根因出现**第 2 次**，必须升级为自动化防线（测试 / 断言 / Linter / Hook / 脚本），并在条目中注明自动化防线位置。
 
 ## 条目模板
 
@@ -18,20 +18,15 @@
 
 - **状态**：待闭环 | 已闭环
 - **现象**：客观描述观察到的错误、触发方式与影响范围
-- **根因**：第一性原理层面的因果链——为什么必然错（不是「忘了」「手滑」）
+- **根因**：第一性原理层面的因果链——为什么必然错（不写「忘了」「手滑」）
 - **修复**：本次采取的具体动作，标注 `文件:行`
-- **预防**：可复用的规则或检查项，能被下次自动应用
+- **预防**：可复用的规则或自动化防线，能被下次直接执行
 - **影响范围**：涉及的模块、命令、场景关键字
 ```
 
-## 填写要求
-
-- **根因**必须写出因果链。写不出「为什么必然错」，说明还没定位到根因，回到排查步骤继续。
-- **预防**必须可执行到「下次自动应用」的程度。写不成可执行动作的条目，等于没写。
-- **影响范围**用模块名 / 命令 / 场景关键词，便于下次按关键字检索命中。
-- 本文件属于当前项目，随项目提交；教训是项目特有的，不要把别项目的教训抄进来。
-
 ---
+
+<!-- 在此下方按时间顺序追加条目 -->
 
 ### [2026-12-04] 基于事件流（GH Archive / OSS Insight / ClickHouse github_events）的 Star 统计已失真
 
@@ -168,3 +163,12 @@
 - **修复**：将 `.github/workflows/pipeline.yml`（lines 103–168）的单 `deploy` job 拆分为独立 `build`（`needs: collect`，`contents: read`，构建并执行 `upload-pages-artifact@v3`）与 `deploy`（`needs: build`，`pages: write` + `id-token: write`，仅执行 `configure-pages@v5` 与 `deploy-pages@v4`）；在 `tests/workflow.test.ts`（lines 44–57, 108–130）新增 job 级隔离回归测试，锁定两者不得再合回同一 job。
 - **预防**：凡使用 GitHub Pages Actions 部署的工作流，一律将「构建 + `upload-pages-artifact`」与「`deploy-pages`」拆分为两个通过 `needs:` 串联的独立 job，并在 `tests/workflow.test.ts` 中通过 job 块正/负向断言持续门禁（同时实现 `npm ci` 与 `pages: write`/`id-token: write` 的最小权限隔离）。
 - **影响范围**：.github/workflows/pipeline.yml、tests/workflow.test.ts、GitHub Pages、upload-pages-artifact、deploy-pages、Actions artifact 最终一致性
+
+### [2026-12-08] GitHub Actions `needs` 链中默认 `success()` 会跨层传递祖先 job 的 `skipped` 状态
+
+- **状态**：待闭环（本地修复与回归测试已通过，待推送后实测 `push` 事件下 `deploy` 实际执行）
+- **现象**：run `#7`（id `47963989688`, `push`, `ef35545`）整体显示 `success`，但展开 job 明细发现 `collect` 为 `skipped`、`build` 为 `success`（已上传 `github-pages` artifact），而 `deploy`（声明了 `needs: build` 且无显式 `if`）被静默标记为 `skipped` 未执行部署。
+- **根因**：GitHub Actions 对无显式 `if:` 的 job 自动套用 `if: success()`，该状态检查沿 `needs` 依赖图回溯**全部传递祖先**而非仅看直接父 job。因此 `collect (skipped) -> build (always() -> success) -> deploy (默认 success())` 链条中，`collect` 的 `skipped` 会跨过成功的 `build` 继续传递到 `deploy`，导致 `deploy` 必然被跳过。
+- **修复**：在 `.github/workflows/pipeline.yml`（lines 151–158）为 `deploy` job 显式增加 `if: ${{ !cancelled() && needs.build.result == 'success' }}`（使用 `!cancelled()` 覆盖默认 `success()` 同时保留手动取消语义）；在 `tests/workflow.test.ts`（line 118）新增断言门禁。
+- **预防**：凡三层及以上 `needs` 链（`A -> B -> C`）中存在可能 `skipped` 的上游 job `A`，下游每一层依赖 job（不仅是直接依赖 `B`，也包括间接依赖 `C`）都必须显式写 `!cancelled() && needs.<direct>.result == 'success'` 并在单测断言；检查远端 workflow 结果时必须核对每个 job 的 `conclusion`，不可只看 run 级 `success`。
+- **影响范围**：.github/workflows/pipeline.yml、tests/workflow.test.ts、GitHub Actions、needs、skipped、success()、!cancelled()

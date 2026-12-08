@@ -150,8 +150,11 @@ jobs:
 
   deploy:
     # 独立部署 job：与 upload-pages-artifact 隔离，避免同 job 内 ListArtifacts 最终一致性竞态，
-    # 且失败后点 "Re-run failed jobs" 不会二次上传 github-pages artifact
+    # 且失败后点 "Re-run failed jobs" 不会二次上传 github-pages artifact。
+    # 必须显式写 !cancelled() 覆盖默认 success()：GitHub Actions 会沿 needs DAG 传递祖先
+    # （push 事件下被跳过的 collect）的 skipped 状态，无显式 if 时即便 build 成功 deploy 仍会被跳过。
     needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       pages: write

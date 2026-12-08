@@ -115,6 +115,7 @@ describe('.github/workflows/pipeline.yml', () => {
     expect(buildJob).toContain('npm run build');
 
     expect(deployJob).toMatch(/^\s*needs: build\s*$/m);
+    expect(deployJob).toMatch(/!cancelled\(\)\s*&&\s*needs\.build\.result == 'success'/);
     expect(deployJob).toContain('actions/configure-pages@v5');
     expect(deployJob).toContain('actions/deploy-pages@v4');
     expect(deployJob).toMatch(/pages: write/);
