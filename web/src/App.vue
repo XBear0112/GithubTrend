@@ -12,14 +12,16 @@ import RepoDrawer from './components/RepoDrawer.vue';
 import RepoTable from './components/RepoTable.vue';
 import WindowTabs from './components/WindowTabs.vue';
 import { useData } from './composables/useData.js';
+import { useDescZh } from './composables/useDescZh.js';
 import { useTheme } from './composables/useTheme.js';
-import { DESC_ZH } from './lib/descMap.js';
-import { findRepoRow, parseQuery, toQuery, type ViewState } from './lib/query.js';
-import { languages, selectRows } from './lib/view.js';
+import { findRepoRow, normalizeTopics, parseQuery, toQuery, type ViewState } from './lib/query.js';
+import { languages, selectRows, topTopics } from './lib/view.js';
 
 const route = useRoute();
 const router = useRouter();
-const { t } = useI18n();
+const { t, locale } = useI18n();
+// 中文描述词典按需加载：仅 zh-CN 界面才请求异步 chunk。
+const { descZh } = useDescZh(locale);
 const { meta, dates, repos, snapshot, loading, snapshotLoading, error, loadBase, loadSnapshot, loadSeries } =
   useData();
 const { resolved } = useTheme();
@@ -39,9 +41,11 @@ const rows = computed(() =>
     asOf: asOf.value,
     repos: repos.value,
     topN: config.topN,
-    descZh: DESC_ZH,
+    descZh: descZh.value,
   }),
 );
+
+const popularTopics = computed(() => topTopics(windowRows.value, repos.value));
 
 const langs = computed(() => languages(windowRows.value));
 
@@ -93,6 +97,11 @@ const drawerWindows = computed(() =>
     gain: snapshot.value?.windows[w].find((r) => r.id === selected.value?.id)?.gain ?? null,
   })),
 );
+
+function onSelectTopic(topic: string): void {
+  // 复用 query.ts 的规范化：去空白、转小写、去重，避免两处口径漂移。
+  update({ topics: normalizeTopics([...state.value.topics, topic]), repo: null });
+}
 
 async function retry(): Promise<void> {
   // loadBase 失败时保留其错误状态，不能再被 loadSnapshot 清空。
@@ -155,10 +164,15 @@ watch(
         :only-new="state.onlyNew"
         :langs="langs"
         :result-count="rows.length"
+        :stars="state.stars"
+        :topics="state.topics"
+        :top-topics="popularTopics"
         @update:sort="update({ sort: $event })"
         @update:lang="update({ lang: $event })"
         @update:q="update({ q: $event })"
         @update:only-new="update({ onlyNew: $event })"
+        @update:stars="update({ stars: $event })"
+        @update:topics="update({ topics: $event })"
       />
     </section>
 
@@ -194,6 +208,7 @@ watch(
         :rows="rows"
         :repos="repos"
         :sort="state.sort"
+        :desc-zh="descZh"
         @select="update({ repo: $event.id })"
       />
     </main>
@@ -209,8 +224,9 @@ watch(
       :w="state.w"
       :windows="drawerWindows"
       :theme="resolved"
+      :desc-zh="descZh"
       @close="update({ repo: null })"
-      @select-topic="update({ q: $event, repo: null })"
+      @select-topic="onSelectTopic"
     />
   </div>
 </template>

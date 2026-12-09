@@ -1,7 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import type { RepoMeta, RepoRow, WindowKey } from '../../shared/types.js';
-import { DEFAULT_STATE, NONE_LANG, type ViewState } from '../../web/src/lib/query.js';
-import { languages, selectRows, shiftDate, windowStart } from '../../web/src/lib/view.js';
+import {
+  DEFAULT_STATE,
+  NONE_LANG,
+  STAR_BUCKETS,
+  type StarBucket,
+  type ViewState,
+} from '../../web/src/lib/query.js';
+import {
+  languages,
+  matchesStarBucket,
+  selectRows,
+  shiftDate,
+  topTopics,
+  windowStart,
+} from '../../web/src/lib/view.js';
 
 const AS_OF = '2026-12-04';
 
@@ -17,6 +30,21 @@ function row(over: Partial<RepoRow>): RepoRow {
     createdAt: '2020-01-01',
     rankDelta: null,
     ...over,
+  };
+}
+
+/** 构造带 topics 的仓库元信息（多个 describe 共用）。 */
+function metaOf(id: number, topics: string[]): RepoMeta {
+  return {
+    id,
+    name: 'owner/repo-' + id,
+    description: null,
+    topics,
+    license: null,
+    homepage: null,
+    createdAt: '2020-01-01',
+    pushedAt: '2026-12-01',
+    avatar: '',
   };
 }
 
@@ -192,6 +220,134 @@ describe('selectRows 排序与截断', () => {
     const copy = [...rows];
     selectRows(rows, state(), ctx());
     expect(rows).toEqual(copy);
+  });
+});
+
+describe('matchesStarBucket', () => {
+  it('四个档位在全部临界值上互斥且无缝', () => {
+    const cases: [number, StarBucket][] = [
+      [0, 'lt1k'],
+      [999, 'lt1k'],
+      [1000, '1k-10k'],
+      [9999, '1k-10k'],
+      [10000, '10k-100k'],
+      [99999, '10k-100k'],
+      [100000, 'gt100k'],
+    ];
+    for (const [stars, expected] of cases) {
+      for (const bucket of STAR_BUCKETS) {
+        expect(matchesStarBucket(stars, bucket), `${stars} vs ${bucket}`).toBe(bucket === expected);
+      }
+    }
+  });
+
+  it('任意非负整数恰好命中一个档位', () => {
+    for (const stars of [0, 1, 999, 1000, 5000, 9999, 10000, 50000, 99999, 100000, 1234567]) {
+      const hits = STAR_BUCKETS.filter((bucket) => matchesStarBucket(stars, bucket));
+      expect(hits).toHaveLength(1);
+    }
+  });
+});
+
+describe('topTopics', () => {
+  it('repos 为 null、空行或 limit<=0 返回空数组', () => {
+    const rows = [row({ id: 1 })];
+    const repos = { '1': metaOf(1, ['rust']) };
+    expect(topTopics(rows, null)).toEqual([]);
+    expect(topTopics([], repos)).toEqual([]);
+    expect(topTopics(rows, repos, 0)).toEqual([]);
+    expect(topTopics(rows, repos, -1)).toEqual([]);
+  });
+
+  it('同一仓库内重复 topic 只计一次，并做去空白与小写', () => {
+    const repos = {
+      '1': metaOf(1, ['Rust', ' rust ', 'RUST', '', '  ']),
+      '2': metaOf(2, ['rust', 'mcp']),
+    };
+    const rows = [row({ id: 1 }), row({ id: 2 })];
+    expect(topTopics(rows, repos)).toEqual([
+      { topic: 'rust', count: 2 },
+      { topic: 'mcp', count: 1 },
+    ]);
+  });
+
+  it('count 降序，平局按 topic 字典序升序，并按 limit 截断', () => {
+    const repos = {
+      '1': metaOf(1, ['b', 'a']),
+      '2': metaOf(2, ['a', 'c']),
+      '3': metaOf(3, ['a', 'b']),
+    };
+    const rows = [row({ id: 1 }), row({ id: 2 }), row({ id: 3 })];
+    expect(topTopics(rows, repos)).toEqual([
+      { topic: 'a', count: 3 },
+      { topic: 'b', count: 2 },
+      { topic: 'c', count: 1 },
+    ]);
+    expect(topTopics(rows, repos, 2).map((t) => t.topic)).toEqual(['a', 'b']);
+    // 平局：count 相同按字典序
+    const tie = { '1': metaOf(1, ['zeta']), '2': metaOf(2, ['alpha']) };
+    expect(topTopics([row({ id: 1 }), row({ id: 2 })], tie).map((t) => t.topic)).toEqual([
+      'alpha',
+      'zeta',
+    ]);
+  });
+
+  it('缺失 meta 的行被跳过', () => {
+    const repos = { '1': metaOf(1, ['rust']) };
+    expect(topTopics([row({ id: 1 }), row({ id: 2 })], repos)).toEqual([{ topic: 'rust', count: 1 }]);
+  });
+});
+
+describe('selectRows：stars 与 topics', () => {
+  it('stars 分档过滤', () => {
+    const rows = [
+      row({ id: 1, stars: 999 }),
+      row({ id: 2, stars: 1000 }),
+      row({ id: 3, stars: 10000 }),
+      row({ id: 4, stars: 100000 }),
+    ];
+    const c = ctx();
+    expect(selectRows(rows, state({ stars: 'lt1k' }), c).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ stars: '1k-10k' }), c).map((r) => r.id)).toEqual([2]);
+    expect(selectRows(rows, state({ stars: '10k-100k' }), c).map((r) => r.id)).toEqual([3]);
+    expect(selectRows(rows, state({ stars: 'gt100k' }), c).map((r) => r.id)).toEqual([4]);
+    expect(selectRows(rows, state({ stars: null }), c)).toHaveLength(4);
+  });
+
+  it('topics 为 AND 交集语义，且与 stars 叠加', () => {
+    const repos = {
+      '1': metaOf(1, ['ai-agents', 'mcp']),
+      '2': metaOf(2, ['AI-Agents']),
+      '3': metaOf(3, ['mcp']),
+    };
+    const rows = [row({ id: 1, stars: 500 }), row({ id: 2, stars: 5000 }), row({ id: 3, stars: 500 })];
+    const c = ctx({ repos });
+    expect(selectRows(rows, state({ topics: ['ai-agents'] }), c).map((r) => r.id).sort()).toEqual([1, 2]);
+    expect(selectRows(rows, state({ topics: ['ai-agents', 'mcp'] }), c).map((r) => r.id)).toEqual([1]);
+    expect(
+      selectRows(rows, state({ topics: ['ai-agents'], stars: 'lt1k' }), c).map((r) => r.id),
+    ).toEqual([1]);
+    expect(selectRows(rows, state({ topics: [] }), c)).toHaveLength(3);
+  });
+
+  it('repos 为 null 或行 meta 缺失时，选中 topics 的行被过滤掉', () => {
+    const rows = [row({ id: 1 }), row({ id: 2 })];
+    expect(selectRows(rows, state({ topics: ['rust'] }), ctx())).toHaveLength(0);
+    const repos = { '1': metaOf(1, ['rust']) };
+    expect(selectRows(rows, state({ topics: ['rust'] }), ctx({ repos })).map((r) => r.id)).toEqual([1]);
+  });
+
+  it('未规范化的 state.topics（大小写/空白/重复）也能正确匹配', () => {
+    const repos = {
+      '1': metaOf(1, ['ai-agents', 'mcp']),
+      '2': metaOf(2, ['ai-agents']),
+    };
+    const rows = [row({ id: 1 }), row({ id: 2 })];
+    const c = ctx({ repos });
+    expect(selectRows(rows, state({ topics: ['AI-Agents'] }), c).map((r) => r.id).sort()).toEqual([1, 2]);
+    expect(selectRows(rows, state({ topics: [' AI-Agents ', 'MCP'] }), c).map((r) => r.id)).toEqual([1]);
+    expect(selectRows(rows, state({ topics: ['ai-agents', 'AI-AGENTS'] }), c).map((r) => r.id).sort()).toEqual([1, 2]);
+    expect(selectRows(rows, state({ topics: ['   '] }), c)).toHaveLength(2);
   });
 });
 

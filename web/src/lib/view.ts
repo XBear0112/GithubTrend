@@ -1,5 +1,5 @@
 import type { RepoMeta, RepoRow, WindowKey } from '../../../shared/types.js';
-import { NONE_LANG, type ViewState } from './query.js';
+import { NONE_LANG, normalizeTopics, type StarBucket, type ViewState } from './query.js';
 
 export interface SelectContext {
   asOf: string;
@@ -7,6 +7,53 @@ export interface SelectContext {
   topN: number;
   /** 中文描述映射：关键词同时匹配中文描述；缺省则只匹配原文。 */
   descZh?: Readonly<Record<string, string>>;
+}
+
+/**
+ * Star 分档判定：四档严格互斥且无缝覆盖所有非负整数。
+ * lt1k: <1k；1k-10k: [1k,10k)；10k-100k: [10k,100k)；gt100k: >=100k。
+ */
+export function matchesStarBucket(stars: number, bucket: StarBucket): boolean {
+  if (bucket === 'lt1k') return stars < 1_000;
+  if (bucket === '1k-10k') return stars >= 1_000 && stars < 10_000;
+  if (bucket === '10k-100k') return stars >= 10_000 && stars < 100_000;
+  return stars >= 100_000;
+}
+
+export interface TopicCount {
+  topic: string;
+  count: number;
+}
+
+/**
+ * 从当前窗口行聚合高频 topic：同一仓库内重复 topic 只计一次；
+ * count 降序，count 相同按 topic 字典序升序，截断至 limit 条。
+ */
+export function topTopics(
+  rows: readonly RepoRow[],
+  repos: Record<string, RepoMeta> | null,
+  limit = 15,
+): TopicCount[] {
+  if (repos === null || rows.length === 0 || limit <= 0) return [];
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const meta = repos[String(row.id)];
+    if (meta === undefined) continue;
+    const seen = new Set<string>();
+    for (const raw of meta.topics) {
+      const topic = raw.trim().toLowerCase();
+      if (topic === '' || seen.has(topic)) continue;
+      seen.add(topic);
+      counts.set(topic, (counts.get(topic) ?? 0) + 1);
+    }
+  }
+  return [...counts.entries()]
+    .map(([topic, count]) => ({ topic, count }))
+    .sort((a, b) => {
+      if (b.count !== a.count) return b.count - a.count;
+      return a.topic < b.topic ? -1 : 1;
+    })
+    .slice(0, limit);
 }
 
 export interface LangCount {
@@ -40,9 +87,22 @@ export function selectRows(
     .split(/\s+/)
     .filter((t) => t.length > 0);
   const repos = ctx.repos;
+  // 与 state.q 一致做防御性规范化：调用方可能直接传入未规范化的 topics。
+  const selectedTopics = normalizeTopics(state.topics);
 
   const filtered = rows.filter((row) => {
     if (state.onlyNew && row.createdAt < start) return false;
+
+    if (state.stars !== null && !matchesStarBucket(row.stars, state.stars)) return false;
+
+    if (selectedTopics.length > 0) {
+      const meta = repos?.[String(row.id)];
+      if (meta === undefined) return false;
+      const owned = new Set(meta.topics.map((topic) => topic.trim().toLowerCase()));
+      for (const topic of selectedTopics) {
+        if (!owned.has(topic)) return false;
+      }
+    }
 
     if (state.lang !== null) {
       if (state.lang === NONE_LANG) {

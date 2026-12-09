@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { RepoRow, Snapshot, WindowKey } from '../../shared/types.js';
 import {
   DEFAULT_STATE,
+  STAR_BUCKETS,
   findRepoRow,
   isValidDate,
   parseQuery,
@@ -141,6 +142,8 @@ describe('toQuery', () => {
       onlyNew: true,
       date: '2026-12-01',
       repo: 42,
+      stars: null,
+      topics: [],
     };
     expect(toQuery(state)).toEqual({
       w: '30',
@@ -160,9 +163,69 @@ describe('toQuery', () => {
   it('与 parseQuery 往返一致', () => {
     const states: ViewState[] = [
       DEFAULT_STATE,
-      { w: 180, sort: 'accel', lang: '__none__', q: 'a b', onlyNew: true, date: '2026-11-28', repo: 7 },
-      { w: 14, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: null },
-      { w: 7, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: 9007199254740991 },
+      { w: 180, sort: 'accel', lang: '__none__', q: 'a b', onlyNew: true, date: '2026-11-28', repo: 7, stars: 'gt100k', topics: ['ai-agents', 'mcp'] },
+      { w: 14, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: null, stars: 'lt1k', topics: [] },
+      { w: 7, sort: 'gain', lang: null, q: '', onlyNew: false, date: null, repo: 9007199254740991, stars: null, topics: ['rust'] },
+    ];
+    for (const state of states) {
+      expect(parseQuery(toQuery(state))).toEqual(state);
+    }
+  });
+});
+
+describe('stars 分档', () => {
+  it('4 个合法档位原样保留', () => {
+    for (const bucket of STAR_BUCKETS) {
+      expect(parseQuery({ stars: bucket }).stars).toBe(bucket);
+    }
+  });
+
+  it('非法值、空串与数组一律回退 null', () => {
+    for (const bad of ['', 'lt2k', 'LT1K', '1k', '100k', '0', 'null']) {
+      expect(parseQuery({ stars: bad }).stars).toBeNull();
+    }
+    expect(parseQuery({ stars: [] }).stars).toBeNull();
+    expect(parseQuery({}).stars).toBeNull();
+  });
+
+  it('toQuery 仅在非 null 时输出键', () => {
+    expect(toQuery({ ...DEFAULT_STATE, stars: null })).toEqual({});
+    expect(toQuery({ ...DEFAULT_STATE, stars: '10k-100k' })).toEqual({ stars: '10k-100k' });
+  });
+});
+
+describe('topics 规范化', () => {
+  it('逗号分隔字符串解析、去空白、转小写、去重', () => {
+    expect(parseQuery({ topics: ' AI-Agents , mcp ,, ai-agents ' }).topics).toEqual([
+      'ai-agents',
+      'mcp',
+    ]);
+  });
+
+  it('兼容字符串数组（含元素内逗号）', () => {
+    expect(parseQuery({ topics: ['ai-agents', 'mcp'] }).topics).toEqual(['ai-agents', 'mcp']);
+    expect(parseQuery({ topics: ['ai-agents,mcp'] }).topics).toEqual(['ai-agents', 'mcp']);
+    expect(parseQuery({ topics: [null, 42, 'Rust'] }).topics).toEqual(['rust']);
+    expect(parseQuery({ topics: [] }).topics).toEqual([]);
+  });
+
+  it('空串与纯空白被过滤', () => {
+    expect(parseQuery({ topics: '' }).topics).toEqual([]);
+    expect(parseQuery({ topics: ' , , ' }).topics).toEqual([]);
+  });
+
+  it('toQuery 规范化后输出逗号串，为空则省略键', () => {
+    expect(toQuery({ ...DEFAULT_STATE, topics: [] })).toEqual({});
+    expect(toQuery({ ...DEFAULT_STATE, topics: [' AI-Agents ', 'mcp', 'ai-agents', ''] })).toEqual({
+      topics: 'ai-agents,mcp',
+    });
+  });
+
+  it('往返一致（含 stars + topics 组合）', () => {
+    const states: ViewState[] = [
+      { ...DEFAULT_STATE, stars: '1k-10k', topics: ['ai-agents', 'mcp'] },
+      { ...DEFAULT_STATE, stars: null, topics: [] },
+      { ...DEFAULT_STATE, stars: 'gt100k', topics: ['rust'] },
     ];
     for (const state of states) {
       expect(parseQuery(toQuery(state))).toEqual(state);

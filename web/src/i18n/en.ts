@@ -28,6 +28,18 @@ export default {
     label: 'Keyword',
     placeholder: 'Search name / description / topics',
   },
+  stars: {
+    label: 'Stars range',
+    all: 'All',
+    'lt1k': '< 1k',
+    '1k-10k': '1k – 10k',
+    '10k-100k': '10k – 100k',
+    gt100k: '> 100k',
+  },
+  topics: {
+    label: 'Quick topics',
+    clear: 'Clear topics',
+  },
   onlyNew: 'New repos only',
   resultCount: '{n} repositories',
   table: {

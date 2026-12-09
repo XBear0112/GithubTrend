@@ -235,6 +235,53 @@ input {
   font-variant-numeric: tabular-nums;
 }
 
+/* 快捷主题筹码列：与深/浅主题变量一致，窄屏自动换行。 */
+.topic-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.topic-chips-label {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.topic-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.topic-chip:hover,
+.topic-chip:focus-visible {
+  background: var(--accent-soft);
+}
+
+.topic-chip.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.topic-chip-count {
+  color: var(--text-muted);
+}
+
+.topic-chips-clear {
+  font-size: 12px;
+}
+
 /* 状态 */
 .state {
   margin: 24px 0;

@@ -4,6 +4,11 @@ export type SortKey = 'gain' | 'rel' | 'accel';
 
 export const SORT_KEYS: readonly SortKey[] = ['gain', 'rel', 'accel'];
 
+/** Star 总数分档：四个档位严格互斥且无缝覆盖所有非负整数。 */
+export type StarBucket = 'lt1k' | '1k-10k' | '10k-100k' | 'gt100k';
+
+export const STAR_BUCKETS: readonly StarBucket[] = ['lt1k', '1k-10k', '10k-100k', 'gt100k'];
+
 /** 语言筛选里代表「未标注语言」的哨兵值。 */
 export const NONE_LANG = '__none__';
 
@@ -16,6 +21,10 @@ export interface ViewState {
   date: string | null;
   /** 抽屉选中的仓库 id（URL 深链接 ?repo=<id>），未选中为 null。 */
   repo: number | null;
+  /** Star 区间分档，null 表示不限。 */
+  stars: StarBucket | null;
+  /** 已选中的 topic（规范化：去空白、小写、去重），空数组表示不限。 */
+  topics: string[];
 }
 
 export const DEFAULT_STATE: ViewState = {
@@ -26,6 +35,8 @@ export const DEFAULT_STATE: ViewState = {
   onlyNew: false,
   date: null,
   repo: null,
+  stars: null,
+  topics: [],
 };
 
 type QueryRecord = Record<string, unknown> | null | undefined;
@@ -64,6 +75,27 @@ function parseRepoId(raw: string | null): number | null {
   return Number.isSafeInteger(n) ? n : null;
 }
 
+/**
+ * topics 规范化：兼容逗号分隔字符串与字符串数组；每个 token 去首尾空白、转小写、
+ * 丢弃空串并去重（保留首次出现顺序）。
+ */
+export function normalizeTopics(raw: unknown): string[] {
+  const tokens: string[] = [];
+  const push = (value: string): void => {
+    for (const part of value.split(',')) {
+      const token = part.trim().toLowerCase();
+      if (token !== '' && !tokens.includes(token)) tokens.push(token);
+    }
+  };
+  if (typeof raw === 'string') push(raw);
+  else if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string') push(item);
+    }
+  }
+  return tokens;
+}
+
 /** 非法值一律回退默认，不抛错。 */
 export function parseQuery(record: QueryRecord): ViewState {
   const rawW = first(record?.['w']);
@@ -93,7 +125,15 @@ export function parseQuery(record: QueryRecord): ViewState {
 
   const repo = parseRepoId(first(record?.['repo']));
 
-  return { w, sort, lang, q, onlyNew, date, repo };
+  const rawStars = first(record?.['stars']);
+  const stars: StarBucket | null =
+    rawStars !== null && (STAR_BUCKETS as readonly string[]).includes(rawStars)
+      ? (rawStars as StarBucket)
+      : null;
+
+  const topics = normalizeTopics(record?.['topics']);
+
+  return { w, sort, lang, q, onlyNew, date, repo, stars, topics };
 }
 
 /** 仅输出与默认值不同的键，保持 URL 干净。 */
@@ -106,6 +146,9 @@ export function toQuery(state: ViewState): Record<string, string> {
   if (state.onlyNew) out['new'] = '1';
   if (state.date !== null) out['date'] = state.date;
   if (state.repo !== null) out['repo'] = String(state.repo);
+  if (state.stars !== null) out['stars'] = state.stars;
+  const topics = normalizeTopics(state.topics);
+  if (topics.length > 0) out['topics'] = topics.join(',');
   return out;
 }
 

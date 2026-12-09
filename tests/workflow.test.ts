@@ -59,7 +59,7 @@ function jobBlock(text: string, jobName: string): string {
 describe('.github/workflows/pipeline.yml', () => {
   it('declares the three triggers and the daily cron', () => {
     expect(yaml).toMatch(/^\s*schedule:\s*$/m);
-    expect(yaml).toMatch(/cron:\s*'30 0 \* \* \*'/);
+    expect(yaml).toMatch(/cron:\s*'7 18 \* \* \*'/);
     expect(yaml).toMatch(/^\s*workflow_dispatch:\s*$/m);
     expect(yaml).toMatch(/^\s*push:\s*$/m);
     expect(yaml).toMatch(/paths-ignore:/);

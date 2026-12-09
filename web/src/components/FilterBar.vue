@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { NONE_LANG, SORT_KEYS, type SortKey } from '../lib/query.js';
-import type { LangCount } from '../lib/view.js';
+import { NONE_LANG, SORT_KEYS, STAR_BUCKETS, type SortKey, type StarBucket } from '../lib/query.js';
+import type { LangCount, TopicCount } from '../lib/view.js';
 
 const props = defineProps<{
   sort: SortKey;
@@ -11,6 +11,9 @@ const props = defineProps<{
   onlyNew: boolean;
   langs: LangCount[];
   resultCount: number;
+  stars: StarBucket | null;
+  topics: string[];
+  topTopics: TopicCount[];
 }>();
 
 const emit = defineEmits<{
@@ -18,6 +21,8 @@ const emit = defineEmits<{
   (e: 'update:lang', value: string | null): void;
   (e: 'update:q', value: string): void;
   (e: 'update:onlyNew', value: boolean): void;
+  (e: 'update:stars', value: StarBucket | null): void;
+  (e: 'update:topics', value: string[]): void;
 }>();
 
 const { t } = useI18n();
@@ -59,8 +64,45 @@ function onSort(event: Event): void {
   emit('update:sort', (event.target as HTMLSelectElement).value as SortKey);
 }
 
+function onStars(event: Event): void {
+  const value = (event.target as HTMLSelectElement).value;
+  emit('update:stars', value === '' ? null : (value as StarBucket));
+}
+
 function onOnlyNew(event: Event): void {
   emit('update:onlyNew', (event.target as HTMLInputElement).checked);
+}
+
+/** 高频 topic + 已选中但不在高频列表里的 topic（分享链接/抽屉带入的冷门 topic）。 */
+const chips = computed(() => {
+  const seen = new Set<string>();
+  const out: { topic: string; count: number | null }[] = [];
+  for (const item of props.topTopics) {
+    if (seen.has(item.topic)) continue;
+    seen.add(item.topic);
+    out.push({ topic: item.topic, count: item.count });
+  }
+  for (const topic of props.topics) {
+    if (seen.has(topic)) continue;
+    seen.add(topic);
+    out.push({ topic, count: null });
+  }
+  return out;
+});
+
+function isSelected(topic: string): boolean {
+  return props.topics.includes(topic);
+}
+
+function toggleTopic(topic: string): void {
+  const next = isSelected(topic)
+    ? props.topics.filter((item) => item !== topic)
+    : [...props.topics, topic];
+  emit('update:topics', next);
+}
+
+function clearTopics(): void {
+  emit('update:topics', []);
 }
 </script>
 
@@ -113,6 +155,31 @@ function onOnlyNew(event: Event): void {
       </select>
     </div>
 
+    <div class="field">
+      <label
+        class="field-label"
+        for="stars-select"
+      >
+        {{ t('stars.label') }}
+      </label>
+      <select
+        id="stars-select"
+        :value="stars ?? ''"
+        @change="onStars"
+      >
+        <option value="">
+          {{ t('stars.all') }}
+        </option>
+        <option
+          v-for="bucket in STAR_BUCKETS"
+          :key="bucket"
+          :value="bucket"
+        >
+          {{ t('stars.' + bucket) }}
+        </option>
+      </select>
+    </div>
+
     <div class="field field-grow">
       <label
         class="field-label"
@@ -141,5 +208,35 @@ function onOnlyNew(event: Event): void {
     <p class="result-count">
       {{ t('resultCount', { n: resultCount }) }}
     </p>
+  </section>
+
+  <section
+    v-if="chips.length > 0"
+    class="topic-chips"
+    :aria-label="t('topics.label')"
+  >
+    <span class="topic-chips-label">{{ t('topics.label') }}</span>
+    <button
+      v-for="chip in chips"
+      :key="chip.topic"
+      type="button"
+      class="topic-chip"
+      :class="{ 'is-selected': isSelected(chip.topic) }"
+      :aria-pressed="isSelected(chip.topic)"
+      @click="toggleTopic(chip.topic)"
+    >
+      {{ chip.topic }}<span
+        v-if="chip.count !== null"
+        class="topic-chip-count"
+      >（{{ chip.count }}）</span>
+    </button>
+    <button
+      v-if="topics.length > 0"
+      type="button"
+      class="ghost topic-chips-clear"
+      @click="clearTopics"
+    >
+      {{ t('topics.clear') }}
+    </button>
   </section>
 </template>

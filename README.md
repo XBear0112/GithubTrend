@@ -15,7 +15,7 @@ GitHub 星标增长趋势榜：每天自动采集，静态站点展示 7 / 14 / 
 - **历史回看**：每天生成一份快照（`snapshots/YYYY-MM-DD.json`），前端可切换任意历史日期，并显示相对前一日的名次变化（`rankDelta`，新上榜标 `NEW`）。
 - **单仓库趋势**：点击任意仓库打开抽屉，展示每日 star 增量曲线（`series/<id>.json`，210 天）。
 - **筛选与排序**：按语言、关键词、榜单类型筛选，支持中英文切换与深浅色主题。
-- **全自动**：GitHub Actions 每天 00:30 UTC 采集并发布到 `data` 分支，随后构建并部署到 GitHub Pages；无需服务器、无需数据库。
+- **全自动**：GitHub Actions 每天 18:07 UTC（北京时间 02:07）采集并发布到 `data` 分支，随后构建并部署到 GitHub Pages；无需服务器、无需数据库。
 - **冷启动友好**：首次运行时没有历史数据，页面会显示冷启动提示而不是报错。
 
 ## 数据口径与原理
@@ -82,10 +82,10 @@ flowchart TD
 4. **启用 Pages**：仓库 → Settings → Pages → *Build and deployment* → Source 选择 **GitHub Actions**。
 5. **手动触发首次采集**：仓库 → Actions → `pipeline` → **Run workflow**（`workflow_dispatch`）。
    首次运行时 `data` 分支不存在，采集步骤会跳过 checkout 并新建该分支；部署步骤会提示尚无数据。
-   采集成功后可在 Actions 中重新运行一次（或等待次日 00:30 UTC 的定时任务）完成首次发布。
+   采集成功后可在 Actions 中重新运行一次（或等待次日 18:07 UTC（北京时间 02:07）的定时任务）完成首次发布。
 6. **访问站点**：`https://<user>.github.io/<repo>/`。
 
-之后每天 00:30 UTC 自动采集并部署。流水线还带两道 keepalive 保险：重新 enable 定时工作流，
+之后每天 18:07 UTC（北京时间 02:07）自动采集并部署。流水线还带两道 keepalive 保险：重新 enable 定时工作流，
 以及当 `main` 最新提交超过 50 天时推送一个空提交，防止公开仓库长期无活动导致 cron 被停用。
 
 ## 本地开发
@@ -182,7 +182,7 @@ config/blocklist.json 黑名单
 ## English summary
 
 GithubTrend is a fully static GitHub star-growth dashboard. A scheduled GitHub Actions workflow
-(`pipeline.yml`, daily at 00:30 UTC) collects daily star counts from the aggregated
+(`pipeline.yml`, daily at 18:07 UTC / 02:07 Beijing time) collects daily star counts from the aggregated
 `stargazers/history` endpoint, publishes them to a `data` branch, then builds the Vue app and
 deploys it to GitHub Pages. The site shows 7 / 14 / 30 / 90 / 180-day leaderboards by absolute
 gain, relative growth, acceleration and new repositories, with historical snapshots and per-repo

@@ -10,6 +10,7 @@
     "build": "vue-tsc -p tsconfig.web.json --noEmit && vite build",
     "collect": "tsx collector/index.ts",
     "sample": "tsx collector/sample.ts",
+    "zh:coverage": "tsx collector/zh-coverage.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && vue-tsc -p tsconfig.web.json --noEmit",
     "typecheck:node": "tsc -p tsconfig.node.json --noEmit",

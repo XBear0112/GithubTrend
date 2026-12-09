@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { RepoMeta } from '../../shared/types.js';
 import { descriptionOf } from '../../web/src/lib/desc.js';
+import { createDescZhGate } from '../../web/src/lib/descZhState.js';
 
 function meta(over: Partial<RepoMeta> = {}): RepoMeta {
   return {
@@ -47,6 +48,74 @@ describe('descriptionOf', () => {
 
   it('无原文且无映射返回 null', () => {
     expect(descriptionOf(meta({ description: null }), 'zh-CN', {})).toBeNull();
+  });
+});
+
+describe('createDescZhGate（中文词典按需加载状态机）', () => {
+  it('zh-CN 才请求，成功后应用映射', async () => {
+    const gate = createDescZhGate();
+    const applied: string[] = [];
+    await gate.handle(
+      'zh-CN',
+      async () => ({ 'owner/repo': '中文描述' }),
+      (map) => applied.push(map['owner/repo'] ?? ''),
+      () => applied.push('ERR'),
+    );
+    expect(applied).toEqual(['中文描述']);
+  });
+
+  it('英文模式绝不调用 loader', async () => {
+    const gate = createDescZhGate();
+    let calls = 0;
+    const applied: unknown[] = [];
+    await gate.handle(
+      'en',
+      async () => {
+        calls += 1;
+        return {};
+      },
+      (map) => applied.push(map),
+      () => applied.push('ERR'),
+    );
+    expect(calls).toBe(0);
+    expect(applied).toEqual([]);
+  });
+
+  it('慢响应晚到时不得写入（切换到英文作废在途请求）', async () => {
+    const gate = createDescZhGate();
+    let resolveSlow: (map: Record<string, string>) => void = () => {};
+    const applied: unknown[] = [];
+    const slow = gate.handle(
+      'zh-CN',
+      () =>
+        new Promise<Record<string, string>>((resolve) => {
+          resolveSlow = resolve;
+        }),
+      (map) => applied.push(map),
+      () => applied.push('ERR'),
+    );
+    // 切到英文：序号自增，在途请求即被作废
+    await gate.handle('en', async () => ({}), (map) => applied.push(map), () => applied.push('ERR'));
+    resolveSlow({ 'owner/repo': '中文描述' });
+    await slow;
+    expect(applied).toEqual([]);
+  });
+
+  it('加载失败回调 onError，且后续可重试成功', async () => {
+    const gate = createDescZhGate();
+    const errors: unknown[] = [];
+    await gate.handle(
+      'zh-CN',
+      () => Promise.reject(new Error('offline')),
+      () => errors.push('LOADED'),
+      (err) => errors.push(err),
+    );
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(Error);
+
+    const applied: unknown[] = [];
+    await gate.handle('zh-CN', async () => ({ a: 'b' }), (map) => applied.push(map), () => applied.push('ERR'));
+    expect(applied).toEqual([{ a: 'b' }]);
   });
 });
 

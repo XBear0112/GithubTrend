@@ -28,6 +28,18 @@ export default {
     label: '关键词',
     placeholder: '搜索名称 / 描述 / 话题',
   },
+  stars: {
+    label: 'Star 区间',
+    all: '全部',
+    'lt1k': '< 1k',
+    '1k-10k': '1k – 10k',
+    '10k-100k': '10k – 100k',
+    gt100k: '> 100k',
+  },
+  topics: {
+    label: '快捷主题',
+    clear: '清除主题',
+  },
   onlyNew: '仅新仓库',
   resultCount: '共 {n} 个仓库',
   table: {
