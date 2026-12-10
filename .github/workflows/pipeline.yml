@@ -2,8 +2,10 @@ name: pipeline
 
 on:
   schedule:
-    # 每日 18:07 UTC（北京时间 02:07），错峰避开 UTC 零点与整点/半点高峰
+    # 主槽：每日 18:07 UTC（北京时间 02:07），避开整点/半点与 UTC 零点高峰
     - cron: '7 18 * * *'
+    # 备援槽：每日 02:23 UTC（北京时间 10:23），错开 8 小时兜底 GitHub 原生 schedule 静默丢单
+    - cron: '23 2 * * *'
   workflow_dispatch:
   push:
     branches:
@@ -29,6 +31,8 @@ jobs:
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 180
+    outputs:
+      skipped_idempotent: ${{ steps.guard.outputs.skip }}
     permissions:
       contents: write
       actions: write
@@ -52,10 +56,20 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
 
+      # 幂等守卫：仅用 Node 内置模块，可在 npm ci 之前原生运行；
+      # 命中同日/冷却窗时输出 skip=true，后续步骤全部跳过，不消耗任何 API 配额。
+      - name: Check schedule idempotency
+        id: guard
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: node collector/schedule-guard.ts --meta .data/meta.json --event "${EVENT_NAME}" --github-actions
+
       - name: Install dependencies
+        if: steps.guard.outputs.skip != 'true'
         run: npm ci
 
       - name: Verify GH_PAT secret
+        if: steps.guard.outputs.skip != 'true'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: |
@@ -65,11 +79,13 @@ jobs:
           fi
 
       - name: Collect
+        if: steps.guard.outputs.skip != 'true'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
         run: npm run collect -- --out .data
 
       - name: Publish data branch
+        if: steps.guard.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -81,6 +97,7 @@ jobs:
           git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
 
       - name: Write collection summary
+        if: steps.guard.outputs.skip != 'true'
         run: |
           node --input-type=commonjs <<'JS' >> "$GITHUB_STEP_SUMMARY"
           const fs = require('fs');
@@ -121,12 +138,14 @@ jobs:
           JS
 
       - name: Keepalive - re-enable scheduled workflow
+        if: steps.guard.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         continue-on-error: true
         run: gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/pipeline.yml/enable"
 
       - name: Keepalive - empty commit when main is stale
+        if: steps.guard.outputs.skip != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -143,8 +162,9 @@ jobs:
 
   build:
     needs: collect
-    # push 事件时 collect 被跳过，但仍需构建并部署页面
-    if: ${{ always() && (needs.collect.result == 'success' || needs.collect.result == 'skipped') }}
+    # schedule 幂等命中时 collect 成功但输出 skipped_idempotent=true：不再重复构建与部署；
+    # push 事件 collect=skipped 仍需构建部署页面。
+    if: ${{ !cancelled() && ((needs.collect.result == 'success' && needs.collect.outputs.skipped_idempotent != 'true') || needs.collect.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -184,10 +184,73 @@ describe('.github/workflows/pipeline.yml', () => {
   });
 
   it('collection summary 仅在 ENOENT 时降级，其余错误原样抛出', () => {
-    const block = runBlocks(yaml).find((b) => b.includes('.data/meta.json'));
+    // 守卫步骤也提到 .data/meta.json，这里必须限定为写 summary 的那个块。
+    const block = runBlocks(yaml).find(
+      (b) => b.includes('.data/meta.json') && b.includes('GITHUB_STEP_SUMMARY'),
+    );
     expect(block).toBeDefined();
     expect(block).toContain("err.code !== 'ENOENT'");
     expect(block).toContain('throw err');
     expect(block).not.toContain('${{');
+  });
+
+  it('双错峰 cron：主槽 18:07 UTC + 备援槽 02:23 UTC', () => {
+    expect(yaml).toMatch(/cron:\s*'7 18 \* \* \*'/);
+    expect(yaml).toMatch(/cron:\s*'23 2 \* \* \*'/);
+    const crons = yaml.match(/cron:\s*'[^']+'/g) ?? [];
+    expect(crons.length).toBe(2);
+  });
+
+  it('collect 暴露 skipped_idempotent 输出，守卫在 npm ci 之前运行', () => {
+    const collectJob = jobBlock(yaml, 'collect');
+    expect(collectJob).toMatch(/^\s*outputs:\s*\n\s*skipped_idempotent: \$\{\{ steps\.guard\.outputs\.skip \}\}\s*$/m);
+    expect(collectJob).toContain('Check schedule idempotency');
+    expect(collectJob).toContain('id: guard');
+    expect(collectJob).toContain('node collector/schedule-guard.ts');
+    // 不得覆盖 GitHub Actions 保留变量 GITHUB_EVENT_NAME
+    expect(collectJob).not.toMatch(/GITHUB_EVENT_NAME:/);
+    expect(collectJob).toContain('EVENT_NAME: ${{ github.event_name }}');
+
+    const guardIndex = collectJob.indexOf('Check schedule idempotency');
+    const installIndex = collectJob.indexOf('run: npm ci');
+    expect(guardIndex).toBeGreaterThan(-1);
+    expect(installIndex).toBeGreaterThan(guardIndex);
+
+    // 守卫脚本块不得含表达式插值（事件名通过 env 传入）
+    const guardBlock = runBlocks(yaml).find((b) => b.includes('schedule-guard.ts'));
+    expect(guardBlock).toBeDefined();
+    expect(guardBlock).not.toContain('${{');
+    expect(guardBlock).not.toContain('GITHUB_STEP_SUMMARY');
+  });
+
+  it('守卫之后的所有采集/发布步骤都受 skip 条件保护', () => {
+    const collectJob = jobBlock(yaml, 'collect');
+    const guarded = [
+      'Install dependencies',
+      'Verify GH_PAT secret',
+      'Collect',
+      'Publish data branch',
+      'Write collection summary',
+      'Keepalive - re-enable scheduled workflow',
+      'Keepalive - empty commit when main is stale',
+    ];
+    for (const name of guarded) {
+      const idx = collectJob.indexOf('- name: ' + name);
+      expect(idx, name).toBeGreaterThan(-1);
+      // 严格截取到下一个步骤（或 job 末尾），避免跨步骤文本造成假阴性。
+      const rest = collectJob.slice(idx + 1);
+      const nextStep = rest.indexOf('\n      - name:');
+      const stepText = nextStep === -1 ? collectJob.slice(idx) : collectJob.slice(idx, idx + 1 + nextStep);
+      expect(stepText, name).toContain("if: steps.guard.outputs.skip != 'true'");
+    }
+  });
+
+  it('build 在幂等命中时不构建，同时保留 push 链路', () => {
+    const buildJob = jobBlock(yaml, 'build');
+    expect(buildJob).toContain("needs.collect.outputs.skipped_idempotent != 'true'");
+    expect(buildJob).toContain("needs.collect.result == 'skipped'");
+    expect(buildJob).toMatch(/!cancelled\(\)/);
+    expect(buildJob).not.toContain('always()');
+    expect(jobBlock(yaml, 'deploy')).toMatch(/!cancelled\(\)\s*&&\s*needs\.build\.result == 'success'/);
   });
 });

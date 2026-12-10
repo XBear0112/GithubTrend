@@ -172,3 +172,12 @@
 - **修复**：在 `.github/workflows/pipeline.yml`（lines 151–158）为 `deploy` job 显式增加 `if: ${{ !cancelled() && needs.build.result == 'success' }}`（使用 `!cancelled()` 覆盖默认 `success()` 同时保留手动取消语义）；在 `tests/workflow.test.ts`（line 118）新增断言门禁。
 - **预防**：凡三层及以上 `needs` 链（`A -> B -> C`）中存在可能 `skipped` 的上游 job `A`，下游每一层依赖 job（不仅是直接依赖 `B`，也包括间接依赖 `C`）都必须显式写 `!cancelled() && needs.<direct>.result == 'success'` 并在单测断言；检查远端 workflow 结果时必须核对每个 job 的 `conclusion`，不可只看 run 级 `success`。
 - **影响范围**：.github/workflows/pipeline.yml、tests/workflow.test.ts、GitHub Actions、needs、skipped、success()、!cancelled()
+
+### [2026-12-10] GitHub Actions 原生 schedule 存在 8–11 小时延迟与高负载静默丢单
+
+- **状态**：待闭环（方案 A 已上线，实测观察 3–4 天）
+- **现象**：定时运行 `#5`（`2026-12-07 08:50Z`）与 `#10`（`2026-12-08 11:11Z`）当时的排程基准是旧的 `00:30 UTC`（`cron: '30 0 * * *'`），实际触发分别延迟 `+8h 20m` 与 `+10h 41m`；2026-12-09 改为 `18:07 UTC` 后首日触发被静默丢弃，当天没有任何 run 被创建（靠 `workflow_dispatch` 手动补跑才恢复）。
+- **根因**：`on.schedule` 走 GitHub 的 best-effort 共享排程队列，不保证准点，高负载时排在队尾甚至直接丢单；单槽位 cron 一旦丢单当天没有任何补偿路径，只能人工介入。
+- **修复**：方案 A（零外部依赖）：`.github/workflows/pipeline.yml` 改为双错峰 cron（主槽 `7 18 * * *` = 18:07 UTC / 北京 02:07，备援槽 `23 2 * * *` = 02:23 UTC / 北京 10:23，错开 8 小时）；新增 `collector/schedule-guard.ts`（仅 Node 内置模块、可在 `npm ci` 之前原生 `node` 运行），仅对 `schedule` 事件读取 `.data/meta.json`，当 `asOf >= 昨日 UTC` 或距上次 `generatedAt` 不足 12 小时冷却窗时输出 `skip=true`，后续采集 / 发布 / build / deploy 全部跳过；`build` 条件增加 `needs.collect.outputs.skipped_idempotent != 'true'`；`tests/schedule-guard.test.ts` 与 `tests/workflow.test.ts` 新增门禁断言。
+- **预防**：凡依赖 `on.schedule` 的关键流水线不得只配单一 cron，也不得依赖准点；用错峰双槽 + 基于产物状态的幂等守卫兜底；守卫脚本若要在安装依赖前运行，必须只用 Node 内置模块且不使用 enum / namespace / 参数属性等不可擦除 TS 语法；`run:` 块内一律通过 `env:` 传参，禁止 `${{` 插值。
+- **影响范围**：.github/workflows/pipeline.yml、collector/schedule-guard.ts、tests/schedule-guard.test.ts、tests/workflow.test.ts、GitHub Actions、on.schedule、cron、幂等守卫
